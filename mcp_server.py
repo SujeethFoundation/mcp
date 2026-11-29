@@ -33,6 +33,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 from mcp.types import CallToolResult, ToolAnnotations  # noqa: E402
 
 from plan_similarity import Embedder, SharedVectors, SimilarPlans, reusable  # noqa: E402
+from outcome_log import OutcomeLog, classify as classify_outcome  # noqa: E402
 from plan_store import PlanStore  # noqa: E402
 
 # The Azure SDK logs every Table Storage call (about ten lines, at Error level in this host), and a plan-table miss is a normal 404.
@@ -907,6 +908,13 @@ ANSWER_FALLBACK_SIMILARITY = tuple(float(x) for x in (setting("MCP_ANSWER_FALLBA
     " ", "").split(",") if x and float(x) > 0)
 answer_store = PlanStore(setting("MCP_PLAN_STORE_CONNECTION", "") or os.environ.get("AzureWebJobsStorage", ""),
                          setting("MCP_ANSWER_STORE_TABLE", "mcpanswers") or "mcpanswers", ANSWER_STORE_SECONDS)
+# Question outcome log (outcome_log.py): an anonymous row per question that was not simply answered, and a sample of those that
+# were, so the ontology can be improved from real traffic. Redacted question text, no user, session or address. 0 days = off.
+OUTCOME_LOG_DAYS = max(0, int(setting("MCP_OUTCOME_LOG_DAYS", "90") or 0))
+outcome_log = OutcomeLog(setting("MCP_PLAN_STORE_CONNECTION", "") or os.environ.get("AzureWebJobsStorage", ""),
+                         setting("MCP_OUTCOME_LOG_TABLE", "mcpoutcomes") or "mcpoutcomes", OUTCOME_LOG_DAYS,
+                         sample_confident=max(0.0, min(1.0, float(setting("MCP_OUTCOME_LOG_SAMPLE", "0.02") or 0))),
+                         max_rows_per_day=max(1, int(setting("MCP_OUTCOME_LOG_MAX_ROWS_PER_DAY", "5000") or 5000)))
 ONTOLOGY_PLAN_CACHE_MAX = max(10, int(setting("MCP_ONTOLOGY_PLAN_CACHE_MAX_ENTRIES", "10000") or 10000))
 _ontology_plan_cache = {}  # (query, ontology version, model) -> (expires, validated plan)
 _ontology_plan_cache_lock = threading.Lock()
@@ -2240,6 +2248,7 @@ async def status(request):
         "tool_pool": {"threads": TOOL_THREADS, "in_flight": in_flight, "queued": max(0, in_flight - TOOL_THREADS), "peak_in_flight": peak},
         "downstream": downstream_stats(),
         "ontology_resolution": resolution_counts(),
+        "outcome_log": {"enabled": outcome_log.enabled, **outcome_log.stats},
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -2618,6 +2627,31 @@ def _similar_answer(query, limit, retrieval_context, failures, state):
     return stored
 
 
+def _log_outcome(query, response, resolution=None, resolved_by=""):
+    """Record what became of a search for the ontology feedback loop. Never raises, never waits on storage."""
+    try:
+        ontology = response.get("ontology") or {}
+        matches = (resolution or {}).get("concept_matches") or []
+        confidences = []
+        for match in matches:
+            try:
+                confidences.append(float(match.get("confidence")))
+            except (AttributeError, TypeError, ValueError):
+                pass
+        # The concepts the question itself matched. The plan's matched_concepts also holds the related concepts and feelings
+        # frameworks added to the search, which say nothing about what was asked, so go by how each concept was matched.
+        direct = [m["concept_id"] for m in matches if isinstance(m, dict) and m.get("concept_id")
+                  and m.get("source") in ("azure_model", "ontology_local")]
+        concepts = direct if matches else [c for c in (ontology.get("matched_concepts") or []) if isinstance(c, str)]
+        outcome_log.record(
+            query, classify_outcome(response), concepts=concepts,
+            resolved_by=resolved_by, ontology_version=ontology.get("ontology_version") or "",
+            result_count=response.get("count") or 0, top_confidence=max(confidences) if confidences else None,
+            domains=ontology.get("domains") or [])
+    except Exception:
+        pass
+
+
 def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_documents=None, document_max_chars=12000,
                _plan=None, _request_started=None, _include_documents=True, _ontology_resolution_ms=None,
                _retrieval_context=None):
@@ -2669,6 +2703,7 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
         print(f"search_timings_ms {json.dumps(timings)}", file=sys.stderr, flush=True)
         if TIMINGS:
             cached["timings_ms"] = timings
+        _log_outcome(query, cached, _plan.get("resolution"), "cache")
         return cached
     timings["query_variants"] = len(queries)
     errors = []
@@ -2834,6 +2869,7 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
     if TIMINGS:
         response["timings_ms"] = timings
     _search_cache_put(cache_key, response)
+    _log_outcome(query, response, resolution, timings.get("ontology_resolved_by") or "")
     print(f"search_timings_ms {json.dumps(timings)}", file=sys.stderr, flush=True)
     return response
 
