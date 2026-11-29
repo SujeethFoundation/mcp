@@ -79,14 +79,14 @@ def test_a_miss_is_stored_redacted_with_its_outcome():
 def test_confident_answers_are_sampled_but_always_counted():
     log, rows, counts = make(rng=lambda: 0.5)            # 0.5 is above the 0.02 sample rate: not stored
     for _ in range(5):
-        log.record("how do I network", ol.CONFIDENT)
+        log.record("how do I network", ol.CONFIDENT, ontology_version="1.2.3")
     drain(log)
     assert not rows.rows
     log._next_flush = 0.0                                 # flushes are at most once a minute
     log._maybe_flush_counts()
     drain(log)
     (row,) = counts.rows.values()
-    assert row["outcome"] == ol.CONFIDENT and row["n"] == 5 and row["RowKey"] == "matched_confident-a1"
+    assert row["outcome"] == ol.CONFIDENT and row["n"] == 5 and row["RowKey"] == "matched_confident-a1-1.2.3"
 
 
 def test_a_sampled_confident_answer_is_stored():
@@ -119,7 +119,7 @@ def test_the_daily_row_cap_stops_a_flood_but_counts_continue():
         log.record(f"question {n}", ol.OUT_OF_SCOPE)
     drain(log)
     assert len(rows.rows) == 3 and log.stats["capped"] == 7
-    assert log._counts[(log._today(), ol.OUT_OF_SCOPE)] == 10
+    assert log._counts[(log._today(), ol.OUT_OF_SCOPE, "")] == 10
 
 
 def test_off_without_storage_or_with_zero_days():
@@ -135,6 +135,59 @@ def test_rows_older_than_the_lifetime_are_swept():
     counts.rows[("2026-01-01", "c-1")] = {"PartitionKey": "2026-01-01", "RowKey": "c-1", "ts": 1}
     log._sweep_now()
     assert not rows.rows and not counts.rows
+
+
+def test_counts_are_kept_per_ontology_version():
+    """So a change to the ontology can be seen in the miss rate once its version is live."""
+    log, _, counts = make()
+    for version, outcome in (("1.2.3", ol.OUT_OF_SCOPE), ("1.2.3", ol.OUT_OF_SCOPE), ("1.2.4", ol.OUT_OF_SCOPE),
+                             ("1.2.4", ol.CONFIDENT), ("", ol.SERVICE_ERROR)):
+        log.record("a question", outcome, ontology_version=version)
+    drain(log)
+    log._next_flush = 0.0
+    log._maybe_flush_counts()
+    drain(log)
+    found = {(r["outcome"], r["ontology_version"]): r["n"] for r in counts.rows.values()}
+    assert found == {(ol.OUT_OF_SCOPE, "1.2.3"): 2, (ol.OUT_OF_SCOPE, "1.2.4"): 1, (ol.CONFIDENT, "1.2.4"): 1,
+                     (ol.SERVICE_ERROR, ""): 1}
+    assert len(counts.rows) == 4        # one row each: no two versions or outcomes share a row
+
+
+def test_the_rows_and_counts_keep_the_shape_the_miner_reads():
+    """tools/ontology_miner.py in the ontology repo reads these fields. Changing them here means changing it too."""
+    log, rows, counts = make()
+    log.record("a question", ol.NO_GOOD_RESULTS, concepts=["networking"], resolved_by="model", ontology_version="1.2.3",
+               result_count=0, top_confidence=0.7, domains=["wiki"])
+    log.record("another question", ol.OUT_OF_SCOPE)
+    drain(log)
+    log._next_flush = 0.0
+    log._maybe_flush_counts()
+    drain(log)
+    for row in rows.rows.values():
+        keys = set(row)
+        assert set(ol.ROW_FIELDS) <= keys <= set(ol.ROW_FIELDS) | set(ol.OPTIONAL_ROW_FIELDS)
+        assert row["outcome"] in ol.OUTCOMES and isinstance(row["ts"], int) and isinstance(row["results"], int)
+        assert isinstance(row["concepts"], str)            # comma separated ids, never a list
+    for row in counts.rows.values():
+        assert set(row) == set(ol.COUNT_FIELDS) and isinstance(row["n"], int)
+    assert set(ol.MISS_OUTCOMES) <= set(ol.OUTCOMES) and ol.SERVICE_ERROR not in ol.MISS_OUTCOMES
+    assert ol.CONFIDENT not in ol.MISS_OUTCOMES
+
+
+def test_the_logged_concepts_are_the_ones_the_question_matched_not_the_ones_added_to_the_search(monkeypatch):
+    log, rows, _ = make()
+    monkeypatch.setattr(server, "outcome_log", log)
+    resolution = {"concept_matches": [
+        {"concept_id": "networking", "source": "ontology_local"},
+        {"concept_id": "informational_interview", "source": "ontology_relationship"},
+        {"concept_id": "anxiety_framework", "source": "feelings_api"}]}
+    response = {"count": 0, "status": "completed",
+                "ontology": {"matched_concepts": ["networking", "informational_interview", "anxiety_framework"],
+                             "ontology_version": "1.2.3", "domains": ["wiki"]}}
+    server._log_outcome("how do I network when nervous", response, resolution, "ontology")
+    drain(log)
+    (row,) = rows.rows.values()
+    assert row["concepts"] == "networking" and row["outcome"] == ol.NO_GOOD_RESULTS and row["resolved_by"] == "ontology"
 
 
 def test_search_one_logs_an_out_of_scope_question(monkeypatch):

@@ -6,8 +6,10 @@ no user, session or address is stored, and questions over MAX_QUESTION_CHARS (us
 stored at all. Rows expire after MCP_OUTCOME_LOG_DAYS (default 90) and are swept like the plan and answer tables.
 
 Writes happen on a background thread after the reply is built, so a slow or failing table never delays or breaks a search.
-Every outcome is also counted, per instance and per day, so a rate always has the real number of questions under it even
-though most answered questions are only sampled into the log. A weekly job in the ontology repo reads these tables.
+Every outcome is also counted, per instance, day and ontology version, so a rate always has the real number of questions
+under it even though most answered questions are only sampled into the log, and a change to the ontology can be seen in
+the rate once it is live. A weekly job in the ontology repo (tools/ontology_miner.py) reads these tables: the names and
+fields below are the contract with it, so change them only together with it.
 
 Off when there is no storage connection or MCP_OUTCOME_LOG_DAYS is 0.
 """
@@ -34,6 +36,17 @@ NO_GOOD_RESULTS = "no_good_results"
 SERVICE_ERROR = "service_error"
 OUTCOMES = (CONFIDENT, LOW_CONFIDENCE, OUT_OF_SCOPE, NO_GOOD_RESULTS, SERVICE_ERROR)
 
+# The contract with the weekly miner. tests/test_outcome_log.py pins these shapes here, and the ontology repo's
+# tests/test_outcome_log_contract.py checks the miner against them, so a change on one side fails the other's tests.
+MISS_OUTCOMES = (LOW_CONFIDENCE, OUT_OF_SCOPE, NO_GOOD_RESULTS)   # what an ontology gap can explain; never a service error
+# A question row: `concepts` are the concepts the question itself matched (by the model or the local matcher), not the
+# related concepts or feelings frameworks added to the search; `resolved_by` is "ontology" (local matcher), "model" or "cache".
+ROW_FIELDS = ("PartitionKey", "RowKey", "question", "outcome", "concepts", "resolved_by", "ontology_version", "results",
+              "domains", "ts")
+OPTIONAL_ROW_FIELDS = ("top_confidence",)
+# A count row: one instance's running count of one outcome under one ontology version on one UTC day (the PartitionKey).
+COUNT_FIELDS = ("PartitionKey", "RowKey", "outcome", "ontology_version", "n", "ts")
+
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _PHONE = re.compile(r"(?<!\w)\+?\(?\d[\d\s().-]{7,}\d(?!\w)")
@@ -50,6 +63,11 @@ def redact(text):
     text = _URL.sub("[url]", text)
     text = _PHONE.sub("[phone]", text)
     return _LONG_NUMBER.sub("[number]", text)
+
+
+def count_key(outcome, instance, version):
+    """The row key of one instance's count of an outcome under an ontology version (keys cannot hold / \\ # ?)."""
+    return f"{outcome}-{instance}-{re.sub(r'[^A-Za-z0-9.]+', '_', str(version or '')) or 'none'}"
 
 
 def classify(response):
@@ -126,7 +144,7 @@ class OutcomeLog(SweepMixin):
             return
         day = self._today()
         with self._lock:
-            key = (day, outcome)
+            key = (day, outcome, str(ontology_version or ""))
             self._counts[key] = self._counts.get(key, 0) + 1
             self._dirty.add(key)
             if day != self._day:
@@ -206,13 +224,14 @@ class OutcomeLog(SweepMixin):
         self._writer.submit(self._flush_counts, dirty)
 
     def _flush_counts(self, dirty):
-        """One row per instance, day and outcome holding that instance's running count, so no two writers share a row
-        (Table Storage cannot increment atomically). A reader adds the rows up."""
+        """One row per instance, day, outcome and ontology version holding that instance's running count, so no two
+        writers share a row (Table Storage cannot increment atomically). A reader adds the rows up."""
         try:
             counts = self._tables()[1]
-            for (day, outcome), number in dirty.items():
-                counts.upsert_entity({"PartitionKey": day, "RowKey": f"{outcome}-{self._instance}", "outcome": outcome,
-                                      "n": int(number), "ts": int(self._clock())}, mode="replace")
+            for (day, outcome, version), number in dirty.items():
+                counts.upsert_entity({"PartitionKey": day, "RowKey": count_key(outcome, self._instance, version),
+                                      "outcome": outcome, "ontology_version": version, "n": int(number),
+                                      "ts": int(self._clock())}, mode="replace")
             with self._lock:
                 self.stats["counts_flushed"] += len(dirty)
         except Exception:

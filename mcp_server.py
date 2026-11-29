@@ -2638,10 +2638,13 @@ def _log_outcome(query, response, resolution=None, resolved_by=""):
                 confidences.append(float(match.get("confidence")))
             except (AttributeError, TypeError, ValueError):
                 pass
+        # The concepts the question itself matched. The plan's matched_concepts also holds the related concepts and feelings
+        # frameworks added to the search, which say nothing about what was asked, so go by how each concept was matched.
+        direct = [m["concept_id"] for m in matches if isinstance(m, dict) and m.get("concept_id")
+                  and m.get("source") in ("azure_model", "ontology_local")]
+        concepts = direct if matches else [c for c in (ontology.get("matched_concepts") or []) if isinstance(c, str)]
         outcome_log.record(
-            query, classify_outcome(response),
-            concepts=[c.get("concept_id") or c.get("id") or "" if isinstance(c, dict) else c
-                      for c in (ontology.get("matched_concepts") or [])],
+            query, classify_outcome(response), concepts=concepts,
             resolved_by=resolved_by, ontology_version=ontology.get("ontology_version") or "",
             result_count=response.get("count") or 0, top_confidence=max(confidences) if confidences else None,
             domains=ontology.get("domains") or [])
