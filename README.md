@@ -48,6 +48,18 @@ Architecture docs, in the website repo's `architecture/` folder: [platform archi
 
 **Local resolution skips the model for clear questions.** The model call is the slowest step before a search, and most of what it does is mechanical. When a question names exactly one concept in the ontology's own words, MCP builds the plan from the ontology and does not call the model: the concept, the concepts its enabled `expand`/`boost` relationships link (at most `MCP_LOCAL_RESOLVE_MAX_RELATED`), and up to two variants taken from that concept's query phrases and multi-word aliases, with the visitor's question always first. It takes about 2 ms. The model still decides every case that is not clear: nothing matched (the out-of-scope call), more than one concept or two concepts naming the same words, a feeling or a `retrieval_context` for the matched topic, a word the ontology lists as ambiguous (unless it is part of the matched phrase, like "Career Circle"), a leftover word that names another concept ("resume" in "resume and interview prep"), and questions over `MCP_LOCAL_RESOLVE_MAX_WORDS` words or with more than one sentence. A one-word alias counts only when it is five letters or more and not a common word. Ontology definitions are not used as variants. `/status` reports how many resolutions were `ontology`, how many were `model`, and why the rest were sent on (`ontology_resolution.skipped`), and each search's timings carry `ontology_resolved_by`. Set `MCP_LOCAL_RESOLVE=false` to send every question to the model, as before.
 
+**The results contract.** `search_sujeeth_foundation` returns exactly `SEARCH_RESULT_COUNT` results (6 by default) for an in-scope question, and every one is an excerpt. `assemble_results` fills seats in this order, each only when relevant, and labels each result with its `slot` and `rank`:
+
+| Slot | Seats | Filled when |
+|---|---|---|
+| `pinned` | 1 | A quick link from the ontology (`quick_links`) names only concepts the question matched directly ("week 3" and "slides" pin the Week 3 presentation; "week 3" alone does not), else the top best bet |
+| `feelings` | 1 | The plan has a feeling query: its top hit |
+| `spotlight` | 1 | The top spotlight story |
+| `wiki` | 1 | The top wiki page: the overview, or a specific page when wikisearch ranks it first |
+| `web` | the rest | Always. Picked across sources, at most `MAX_RESULTS_PER_DOMAIN` from any one |
+
+A seat with no candidate goes to web, and a web shortfall is backfilled from leftover wiki pages and then from the per-source cap, so the count holds. A page appears once. The response carries `contract: {version, slots}`. `search_website` and `search_wiki` put a matching quick link first. Quick links are fetched from the ontology app's `/api/ontology/quick-links` with each catalog refresh (the slim catalog leaves them out), and a question that is exactly a quick link's concepts is resolved locally without the model. The spec is `claude/results-contract-spec.md` in the Sujeeth.org project.
+
 **Related searches.** The MCP model produces up to `SEARCH_MAX_QUERIES` (default 3) query variants for the same user question. MCP sends those variants together in one request to each search service. Same-topic variants can also be supplied with `more_queries`; separate topics should use separate tool calls so each gets its own ontology validation and filters.
 
 
@@ -64,7 +76,7 @@ All search tools return excerpts. They do not fetch page text automatically. The
 - `needs_clarification` and `suggested_question`: set only when two weaker concept matches are nearly tied and the ontology does not link them, so they could conflict ("Are you asking about A or B?"). Explicit matches (for example both "Sujeeth Foundation" and "donation" named in the question) are not treated as ambiguity. A matched question with weak or empty results is not a reason to ask: `reasons` records it and the agent says nothing was found and points to sujeeth.org.
 - `service_degraded` and `service_errors`: set when a backend failed. The agent is told results may be incomplete, to tell the user, and not to treat missing results as proof that nothing exists. An outage never turns into a question asking the customer to rephrase.
 - `agent_instructions`: every result tells the agent to cite URLs, never to search outside ontology-approved domains, and to quote program statistics (counts, rates, placement or engagement figures) only from a result on sujeeth.org (subdomains such as topics.sujeeth.org count), with its url. Statistics from the wiki or third-party pages are never quoted; the agent points to sujeeth.org instead.
-- Results carry `source`, `url`, `snippet`, `score`, `domain`, `concepts`, and `chunk_id`. Scores come from different engines for website and wiki results and cannot be compared.
+- Results carry `slot`, `rank`, `source`, `url`, `snippet`, `score`, `domain`, `concepts`, and `chunk_id`. A quick link has `source: quick_link`. Scores come from different engines for website and wiki results and cannot be compared.
 
 ### What is never returned
 

@@ -123,12 +123,13 @@ BUDGET_MARGIN = 1.0   # seconds kept back from the budget a backend is told, for
 RETRY_MIN_ATTEMPT = float(setting("MCP_RETRY_MIN_ATTEMPT_SECONDS", "4") or 4)         # a retry is made only if this long is left after the wait
 
 # Search diversity settings.
-# SEARCH_RESULT_COUNT: ordinary results returned (best bets and spotlights come on top of these).
+# SEARCH_RESULT_COUNT: results returned, always exactly this many for an in-scope question (the results contract: pinned,
+#   feelings, spotlight and wiki seats when relevant, web for the rest; see assemble_results).
 # SEARCH_CANDIDATE_POOL: how many website candidates to request before choosing, so less
 #   dominant sources have a chance to appear.
 # MAX_RESULTS_PER_DOMAIN: ceiling per source. Results are picked one per source first, then a
 #   second per source, and so on, until SEARCH_RESULT_COUNT is reached.
-RESULT_COUNT = int(setting("SEARCH_RESULT_COUNT", "10") or 10)
+RESULT_COUNT = int(setting("SEARCH_RESULT_COUNT", "6") or 6)
 CANDIDATE_POOL = int(setting("SEARCH_CANDIDATE_POOL", "20") or 20)   # the Search App returns at most SEARCH_MAX_LIMIT (20)
 MAX_PER_DOMAIN = int(setting("MAX_RESULTS_PER_DOMAIN", "2") or 2)
 # A universal search uses three topic queries and may add one feeling query.
@@ -138,11 +139,6 @@ MAX_QUERIES = max(4, min(int(setting("SEARCH_MAX_QUERIES", "4") or 4), 5))   # s
 # the agent's more_queries. Each one is a full ranking pass on the search app, so fewer is faster. 0 = everything, as before.
 TOPIC_QUERIES = max(0, int(setting("MCP_TOPIC_QUERIES", "1") or 0))
 WIKI_POOL = MAX_PER_DOMAIN + 2  # the wiki counts as one source, so it needs only a few candidates
-# When the best wiki result is an overview that links to the pages that answer the question ("weekly agendas" -> Weekly Content,
-# which links Week 1 to Week 6), the wiki app returns those pages with it (hub_pages / hub_of). They are kept together, outside the
-# per-source cap and the result count, up to this many pages (the overview included): capping them at MAX_RESULTS_PER_DOMAIN left
-# the agent with the overview alone, which says less about each week than the week's own page. 0 turns this off.
-WIKI_HUB_MAX = max(0, int(setting("WIKI_HUB_MAX_RESULTS", "8") or 0))
 # On Azure (App Service or Azure Functions) listen on all interfaces. Locally, listen on 127.0.0.1.
 # As an Azure Functions custom handler the port must match "port" in host.json (8000 here).
 HOSTED = bool(
@@ -189,7 +185,6 @@ TRUSTED_USER_AGENTS = setting("MCP_TRUSTED_USER_AGENTS")      # optional regex; 
 # Search tools return excerpts. The chat agent reads full pages separately with get_documents only
 # when it needs more. SEARCH_VERBOSE_ONTOLOGY adds per-concept match details and a second domain
 # list to each response (about 600 tokens).
-FULL_DOCUMENTS_DEFAULT = False
 VERBOSE_ONTOLOGY = flag("SEARCH_VERBOSE_ONTOLOGY", "false")
 # SEARCH_TIMINGS=true adds a timings_ms block to each combined search response. The timings are
 # always written to the log, so you can read them in Application Insights without the flag.
@@ -614,12 +609,9 @@ def normalize_results(payload, source):
             "chunk_id": item.get("chunk_id"),
             "best_bet": bool(item.get("best_bet")),
             "spotlight": bool(item.get("spotlight")),
-            # Wiki Search returns the whole page as text beside the snippet. Keep it for
-            # attach_full_documents and strip it before the response goes out.
-            "_full_text": item.get("text") if item.get("snippet") and item.get("text") else None,
-            "_truncated": bool(item.get("truncated")),
-            # Wiki Search marks an overview page with the addresses of the pages it links to that match (hub_pages).
-            "_hub_pages": item.get("hub_pages") if isinstance(item.get("hub_pages"), list) else None,
+            # The queries the search apps found the item for (set when a request carried more than one query).
+            "for_query": item.get("for_query"),
+            "for_queries": item.get("for_queries") if isinstance(item.get("for_queries"), list) else None,
         })
     return results
 
@@ -632,7 +624,7 @@ def slim_results(results):
     for item in results:
         for key in ("score", "concepts", "chunk_id"):
             item.pop(key, None)
-        for key in ("best_bet", "spotlight", "domain"):
+        for key in ("best_bet", "spotlight", "quick_link", "domain"):
             if not item.get(key):
                 item.pop(key, None)
     return results
@@ -641,9 +633,8 @@ def slim_results(results):
 def strip_internal(results):
     """Remove keys that only the server uses from results before they are returned."""
     for item in results:
-        item.pop("_full_text", None)
-        item.pop("_truncated", None)
-        item.pop("_hub_pages", None)
+        item.pop("for_query", None)
+        item.pop("for_queries", None)
     return results
 
 
@@ -708,54 +699,142 @@ def select_diverse(candidates, count, max_per_domain):
     return picked
 
 
-def wiki_hub_pages(wiki_items):
-    """(kept, linked): the best-ranked wiki overview and the pages it links to that the wiki search returned with it, in the
-    overview's link order, at most WIKI_HUB_MAX of them; and every page the overview links to, kept or not, so a page cut by
-    the maximum does not come back through the per-source selection. Both are empty when no wiki result is an overview."""
-    if not WIKI_HUB_MAX:
-        return [], []
-    hub = next((x for x in wiki_items if x.get("_hub_pages")), None)
-    if hub is None:
-        return [], []
-    by_url = {x.get("url"): x for x in wiki_items}
-    members = [hub] + [by_url[u] for u in hub["_hub_pages"] if u in by_url and by_url[u] is not hub]
-    return members[:WIKI_HUB_MAX], members
+# ---- The results contract -------------------------------------------------------------------------------------------
+# A search returns exactly `limit` results (SEARCH_RESULT_COUNT, 6 by default) for an in-scope question. Seats are filled in
+# this order, each only when relevant, and every one is an excerpt:
+#   pinned     a quick link from the ontology whose concepts the question named directly, else the top best bet
+#   feelings   the top hit of the feeling query
+#   spotlight  the top spotlight story
+#   wiki       the top wiki page: the overview, or a specific page when it fits the question better (wikisearch orders them)
+#   web        everything else, picked across sources, at most MAX_PER_DOMAIN from any one
+# A seat with no candidate goes to web, so the count holds. The spec is claude/results-contract-spec.md in the project.
+CONTRACT_VERSION = 1
+SLOT_ORDER = ("pinned", "feelings", "spotlight", "wiki", "web")
+_DIRECT_MATCH_SOURCES = ("azure_model", "ontology_local")
 
 
-def combine_with_best_bets(wiki_items, website_items, limit):
-    """Best bets first (hand-added pages the website search flagged), then spotlights, then a wiki overview
-    with the pages it links to (see wiki_hub_pages), then up to `limit` wiki and website results chosen
-    across sources (see select_diverse). Best bets, spotlights and the overview's pages sit outside the
-    limit and the per-source cap. Each URL appears once."""
-    best, spotlights, seen = [], [], set()
-    for item in website_items:
-        identity = page_identity(item) if item.get("url") else ""
-        if item.get("best_bet") and identity and identity not in seen:
-            seen.add(identity)
-            best.append(item)
-    # Spotlight pages the website search reserved for career questions go right after best
-    # bets, so wiki and Teal results cannot crowd them out of the limit.
-    for item in website_items:
-        identity = page_identity(item) if item.get("url") else ""
-        if item.get("spotlight") and not item.get("best_bet") and identity and identity not in seen:
-            seen.add(identity)
-            spotlights.append(item)
-    hub_pages = []
-    kept, linked = wiki_hub_pages(wiki_items)
-    for item in kept:
-        identity = page_identity(item)
-        if identity and identity not in seen:
-            seen.add(identity)
-            hub_pages.append(item)
-    seen.update(page_identity(item) for item in linked if item.get("url"))
-    normal = []
-    prioritized = lambda x: x.get("best_bet") or x.get("spotlight")
-    for item in merge_sources(wiki_items, [x for x in website_items if not prioritized(x)]):
-        identity = page_identity(item)
-        if identity and identity not in seen:
-            seen.add(identity)
-            normal.append(item)
-    return best + spotlights + hub_pages + select_diverse(normal, limit, MAX_PER_DOMAIN), len(best), len(spotlights)
+def direct_concepts(resolution):
+    """The concepts the question itself matched: not the related concepts or feelings frameworks added to the search."""
+    matches = (resolution or {}).get("concept_matches") or []
+    direct = [m["concept_id"] for m in matches
+              if isinstance(m, dict) and m.get("concept_id") and m.get("source") in _DIRECT_MATCH_SOURCES]
+    if matches:
+        return list(dict.fromkeys(direct))
+    return [c for c in ((resolution or {}).get("matched_concepts") or []) if isinstance(c, str)]
+
+
+_pin_cache = {}   # id(catalog) -> (catalog, [(frozenset of concept ids, link)]); only the newest catalog is kept
+
+
+def pin_index(catalog):
+    """The ontology's quick links as (concept set, link), most concepts first, built once per catalog."""
+    if not isinstance(catalog, dict):
+        return []
+    held = _pin_cache.get(id(catalog))
+    if held is not None and held[0] is catalog:
+        return held[1]
+    rows = []
+    for link in catalog.get("quick_links") or []:
+        if not isinstance(link, dict) or not link.get("url") or not link.get("title"):
+            continue
+        concepts = frozenset(str(c) for c in link.get("concepts") or [] if c)
+        if concepts:
+            rows.append((concepts, link))
+    rows.sort(key=lambda row: -len(row[0]))   # the stable sort keeps the ontology's order among equals
+    _pin_cache.clear()
+    _pin_cache[id(catalog)] = (catalog, rows)
+    return rows
+
+
+def quick_link_for(concept_ids, catalog):
+    """The quick link every one of whose concepts is in concept_ids, or None. "week 3" and "slides" together pin the
+    Week 3 slides; "week 3" alone, or "slides" alone, does not."""
+    named = set(concept_ids or [])
+    for concepts, link in pin_index(catalog):
+        if concepts <= named:
+            return link
+    return None
+
+
+def quick_link_result(link):
+    """A quick link as a result item."""
+    return {"title": link["title"], "url": link["url"], "snippet": str(link.get("description") or ""),
+            "source": "quick_link", "score": None, "domain": (urlparse(str(link["url"])).hostname or "").lower() or None,
+            "concepts": list(link.get("concepts") or []), "chunk_id": None, "best_bet": False, "spotlight": False,
+            "quick_link": True}
+
+
+def with_quick_link(items, resolution):
+    """The items with the matching quick link first, for the single-source tools. The combined search seats it itself."""
+    link = quick_link_for(direct_concepts(resolution), ontology_catalog())
+    if link is None:
+        return items
+    pin = {**quick_link_result(link), "slot": "pinned"}
+    return [pin] + [x for x in items if page_identity(x) != page_identity(pin)]
+
+
+def _for_queries(item):
+    """The queries an item was found for, as the search apps tagged it."""
+    found = item.get("for_queries") or [item.get("for_query")]
+    return [" ".join(str(q).casefold().split()) for q in found if q]
+
+
+def assemble_results(wiki_items, website_items, resolution, catalog, limit):
+    """The results contract. Returns (results, slots): `limit` results in seat order, each carrying its slot and rank,
+    and a count of how many seats each slot took."""
+    results, used = [], set()
+
+    def fresh(items):
+        return [x for x in items if page_identity(x) and page_identity(x) not in used]
+
+    def seat(item, slot):
+        if len(results) >= limit or not page_identity(item) or page_identity(item) in used:
+            return False
+        used.add(page_identity(item))
+        results.append({**item, "slot": slot})
+        return True
+
+    link = quick_link_for(direct_concepts(resolution), catalog)
+    if link is not None:
+        seat(quick_link_result(link), "pinned")
+    else:
+        bet = next((x for x in fresh(website_items) if x.get("best_bet")), None)
+        if bet is not None:
+            seat(bet, "pinned")
+
+    feeling = (resolution.get("query_plan") or {}).get("feeling_query") if isinstance(resolution, dict) else None
+    feeling_key = " ".join(feeling.casefold().split()) if isinstance(feeling, str) and feeling.strip() else None
+    if feeling_key:
+        found = merge_sources([x for x in fresh(wiki_items) if feeling_key in _for_queries(x)],
+                              [x for x in fresh(website_items) if feeling_key in _for_queries(x)])
+        if found:
+            seat(found[0], "feelings")
+
+    spotlight = next((x for x in fresh(website_items) if x.get("spotlight")), None)
+    if spotlight is not None:
+        seat(spotlight, "spotlight")
+
+    # The wiki seat answers the question itself, so a page found only for the feeling query comes second.
+    wiki_pool = fresh(wiki_items)
+    own = [x for x in wiki_pool if not feeling_key or _for_queries(x) != [feeling_key]]
+    if own or wiki_pool:
+        seat((own or wiki_pool)[0], "wiki")
+
+    web = select_diverse(fresh(website_items), max(0, limit - len(results)), MAX_PER_DOMAIN)
+    for item in web:
+        seat(item, "web")
+    # Short on web: leftover wiki pages stand in first, then the per-source cap gives way, so the count holds.
+    for item in fresh(wiki_items) + fresh(website_items):
+        if len(results) >= limit:
+            break
+        seat(item, "web")
+
+    slots = {name: sum(1 for x in results if x["slot"] == name) for name in SLOT_ORDER}
+    rank = {name: i for i, name in enumerate(SLOT_ORDER)}
+    results.sort(key=lambda x: rank[x["slot"]])   # stable: the order within a slot is the seat order above
+    for position, item in enumerate(results, 1):
+        item["rank"] = position
+    return results, slots
 
 
 def resolution_summary(data):
@@ -961,6 +1040,17 @@ def fetch_search_domains(timeout):
             for row in rows if isinstance(row, dict) and row.get("domain")]
 
 
+def fetch_quick_links(timeout):
+    """The ontology's quick links (title, url, the concepts that pin it) from the ontology app. Raises when it does not
+    answer with a list, so a bad answer never replaces the links we have."""
+    response = requests.get(f"{ONTOLOGY_URL}/api/ontology/quick-links", headers=auth(ONTOLOGY_KEY), timeout=timeout)
+    response.raise_for_status()
+    rows = (response.json() or {}).get("quick_links")
+    if not isinstance(rows, list):
+        raise ValueError("not a list of quick links")
+    return [row for row in rows if isinstance(row, dict)]
+
+
 def ontology_catalog() -> dict | None:
     """Load the public ontology catalog used by the AI resolver and domain authorization."""
     global _ontology_catalog, _ontology_catalog_loaded_at
@@ -981,6 +1071,14 @@ def ontology_catalog() -> dict | None:
                       "domains", file=sys.stderr, flush=True)
                 if not previous:
                     loaded_at = now - ONTOLOGY_CATALOG_REFRESH_SECONDS + ONTOLOGY_DOMAINS_RETRY_SECONDS
+        if "quick_links" not in catalog:
+            # The slim catalog leaves the quick links out; they are a short list, so ask for them with each refresh.
+            try:
+                catalog = {**catalog, "quick_links": fetch_quick_links(min(5, TIMEOUT))}
+            except Exception as exc:
+                catalog = {**catalog, "quick_links": (_ontology_catalog or {}).get("quick_links") or []}
+                print(f"ontology_quick_links_unavailable {type(exc).__name__}: using the last known links",
+                      file=sys.stderr, flush=True)
         _ontology_catalog, _ontology_catalog_loaded_at = catalog, loaded_at
     except Exception:
         pass  # A failed catalog read cannot turn an unknown question into an in-scope one.
@@ -1607,35 +1705,40 @@ def local_ontology_plan(query, catalog, retrieval_context=None):
     hits = local_concept_hits(query, catalog)
     if not hits:
         return _skip("no_confident_match")
-    if len(hits) > 1:
+    # Several concepts are one question when together they are exactly one quick link's concepts ("week 3" and "slides"
+    # name the Week 3 presentation). Anything else with several concepts is the model's to decide.
+    if len(hits) > 1 and not any(concepts == set(hits) for concepts, _ in pin_index(catalog)):
         return _skip("several_concepts")
-    (cid, matched_phrase), = hits.items()
+    cid, matched_phrase = next(iter(hits.items()))   # for several concepts, the first one found; it leads the topic wording
     concept = next((c for c in catalog.get("classes", []) if isinstance(c, dict) and str(c.get("id")) == cid), {})
-    if isinstance(concept.get("mood_meter"), dict):
+    named = [next((c for c in catalog.get("classes", []) if isinstance(c, dict) and str(c.get("id")) == h), {}) for h in hits]
+    if any(isinstance(c.get("mood_meter"), dict) for c in named):
         return _skip("feeling")
-    if retrieval_context and retrieval_context.get("career_context") == cid:
+    if retrieval_context and retrieval_context.get("career_context") in hits:
         return _skip("feeling_context")
-    # A word the ontology lists as having several meanings stops the shortcut, unless it is the matched phrase's own
+    # A word the ontology lists as having several meanings stops the shortcut, unless it is a matched phrase's own
     # wording ("Career Circle" names the program; only a "circle" left over in the question would be ambiguous).
-    remainder = f" {_norm(query)} ".replace(f" {matched_phrase} ", " ", 1)
+    remainder = f" {_norm(query)} "
+    for phrase in hits.values():
+        remainder = remainder.replace(f" {phrase} ", " ", 1)
     for item in catalog.get("ambiguous_terms") or []:
         for term in str(item.get("term") if isinstance(item, dict) else "").split("/"):
             term = _norm(term)
-            if term and (term == matched_phrase or _find(remainder, term)):
+            if term and (term in hits.values() or _find(remainder, term)):
                 return _skip("ambiguous_term")
     # A word left over that names another concept ("resume" in "help with my resume and interview prep", where only
     # interviewing matched whole) is a second topic the question did not spell the ontology's way. The model decides.
     owners = local_index(catalog)["owners"]
-    if any(owners.get(word, set()) - {cid} for word in remainder.split() if len(word) >= 5 and word not in _STOP_WORDS):
+    if any(owners.get(word, set()) - set(hits) for word in remainder.split() if len(word) >= 5 and word not in _STOP_WORDS):
         return _skip("other_topic_word")
     neighbors = []
-    for rel in catalog.get("relationships", []):
+    for rel in catalog.get("relationships", []) if len(hits) == 1 else []:
         if not isinstance(rel, dict) or is_feelings_api_only_edge(rel):
             continue
         other = rel.get("object") if rel.get("subject") == cid else rel.get("subject") if rel.get("object") == cid else None
         if other and other != cid and other not in neighbors:
             neighbors.append(str(other))
-    result = {"matched_concepts": [cid], "related_concepts": neighbors, "feelings": [], "intent": None,
+    result = {"matched_concepts": list(hits), "related_concepts": neighbors, "feelings": [], "intent": None,
               "topic_queries": local_topic_queries(query, matched_phrase, concept), "feeling_query": None,
               "needs_clarification": False, "suggested_question": None}
     plan = validate_ontology_plan(result, query, catalog)
@@ -1944,13 +2047,6 @@ TRUNCATED_INSTRUCTIONS = (
     f"than what you read and link to it."
 )
 
-FULL_DOCUMENT_INSTRUCTIONS = (
-    " Results with a document field carry the page text for that result. Answer from the "
-    "document, not the snippet, and cite the url. If a document has excerpt_only set to true, "
-    "it is third-party content: summarize briefly and link to the source, do not reproduce it. "
-    + TRUNCATED_INSTRUCTIONS
-)
-
 # Used when a search returns excerpts only. This sits beside the results, which is where the
 # agent decides whether to answer or to read a page.
 READ_PAGES_INSTRUCTIONS = (
@@ -1985,9 +2081,10 @@ WIKI_DOCUMENT_INSTRUCTIONS = (
 GET_DOCUMENTS_INSTRUCTIONS = DOCUMENT_INSTRUCTIONS + " " + TRUNCATED_INSTRUCTIONS
 
 PRIORITY_INSTRUCTIONS = (
-    " Results flagged best_bet or spotlight are curated pages. Present them first, "
+    " Results flagged best_bet or spotlight, and the result with slot pinned, are curated pages. Present them first, "
     "in the order returned. When one fits the question, include it with its link "
-    "and one sentence on why it fits."
+    "and one sentence on why it fits. A quick_link result is the page the person asked for (for example a week's "
+    "presentation): give its link first."
 )
 
 # A spotlight is a story about one volunteer. It is the Foundation's own proof of what mentoring leads to, so the
@@ -2061,135 +2158,6 @@ SERVER_INSTRUCTIONS = (
     + " If a search comes back out_of_scope, reply with its message as written and nothing from "
     "general knowledge. Ask a clarifying question only when the response has needs_clarification true."
 )
-
-# Total characters of document text attached to one search response, so a broad question
-# cannot flood the conversation.
-DOCUMENT_CHAR_BUDGET = int(setting("FULL_DOCUMENT_CHAR_BUDGET", "60000") or 60000)
-
-
-def fold_snippet(item):
-    """Once a result carries its whole page, drop the snippet: it only repeats part of the page.
-
-    A truncated document keeps its snippet, because the best passage may lie past the cut.
-    """
-    doc = item.get("document") or {}
-    if doc.get("text") and not doc.get("truncated"):
-        item.pop("snippet", None)
-
-
-def attach_full_documents(results, max_documents, per_document_chars):
-    """Attach full page text to best bets and the first ordinary results, one document per distinct url.
-
-    Foundation pages and wiki pages come back whole. Third-party pages come back as the
-    excerpt the document service allows, flagged excerpt_only. A failed fetch leaves the
-    result as it was. Returns a small summary for the response.
-    """
-    # Best bets and spotlights are curated pages, so every one of them gets its document. They
-    # do not count against max_documents, which limits only the ordinary results after them.
-    targets, seen, ordinary = [], set(), 0
-    for item in results:
-        key = page_identity(item) if item.get("url") else ""
-        if not key or key in seen:
-            continue
-        if item.get("best_bet") or item.get("spotlight"):
-            seen.add(key)
-            targets.append(item)
-        elif ordinary < max_documents:
-            seen.add(key)
-            targets.append(item)
-            ordinary += 1
-
-    def load(item):
-        # Text that came back with the search result needs no second request.
-        if item.get("_full_text"):
-            return {
-                "text": item["_full_text"],
-                "truncated": item.get("_truncated"),
-                "excerpt_only": False,
-                "from_search": True,
-            }
-        try:
-            if is_foundation_page(item) and item.get("url"):
-                # A Foundation page is read whole, by url. That read is cached, so a later
-                # get_documents of the same page costs nothing. (A read by chunk_id returns only
-                # the matched passage and its neighbours, not the page.)
-                return fetch_document(item.get("url"), None, item.get("source"), 1, per_document_chars)
-            # Third-party pages come back as an excerpt around the matched passage.
-            return fetch_document(
-                item.get("url"), item.get("chunk_id"), item.get("source"), 3, per_document_chars
-            )
-        except Exception:
-            return None
-
-    with ThreadPoolExecutor(max_workers=max(1, min(4, len(targets) or 1))) as pool:
-        fetched = list(pool.map(load, targets))
-
-    summary = {
-        "requested": len(targets), "returned": 0, "excerpt_only": 0, "failed": 0,
-        "skipped_for_length": 0, "from_search_text": 0,
-    }
-    used = 0
-    for item, doc in zip(targets, fetched):
-        text = str((doc or {}).get("text") or "")
-        if not text:
-            summary["failed"] += 1
-            continue
-        if used + len(text) > DOCUMENT_CHAR_BUDGET:
-            summary["skipped_for_length"] += 1
-            continue
-        used += len(text)
-        excerpt = bool(doc.get("excerpt_only"))
-        item["document"] = {
-            "text": text,
-            "excerpt_only": excerpt,
-            "truncated": bool(doc.get("truncated")),
-            "note": doc.get("note"),
-        }
-        fold_snippet(item)
-        summary["returned"] += 1
-        summary["excerpt_only"] += 1 if excerpt else 0
-        summary["from_search_text"] += 1 if doc.get("from_search") else 0
-    return summary
-
-
-def attach_wiki_documents(results):
-    """Attach the page text the wiki search already returned to the wiki results that were kept.
-
-    No second request is made. Only wiki results are touched, so website results stay excerpts.
-    Returns the same summary shape as attach_full_documents.
-    """
-    summary = {
-        "requested": 0, "returned": 0, "excerpt_only": 0, "failed": 0,
-        "skipped_for_length": 0, "from_search_text": 0,
-    }
-    used, seen = 0, set()
-    for item in results:
-        if item.get("source") != "wiki" or not item.get("url"):
-            continue
-        key = page_identity(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        summary["requested"] += 1
-        text = str(item.get("_full_text") or "")
-        if not text:
-            summary["failed"] += 1
-            continue
-        if used + len(text) > DOCUMENT_CHAR_BUDGET:
-            summary["skipped_for_length"] += 1
-            continue
-        used += len(text)
-        item["document"] = {
-            "text": text,
-            "excerpt_only": False,
-            "truncated": bool(item.get("_truncated")),
-            "note": None,
-        }
-        fold_snippet(item)
-        summary["returned"] += 1
-        summary["from_search_text"] += 1
-    return summary
-
 
 # ------------------------------------------------------------
 # MCP server
@@ -2388,6 +2356,7 @@ def search_website(
             if identity not in seen:
                 seen.add(identity)
                 items.append(item)
+        items = with_quick_link(items, resolution)
         result = {"query": query, "queries": queries, "status": "completed", "resolution": resolution,
                   "concepts": concepts, "domains": domains, "count": len(items), "results": items}
         if isinstance(result, dict) and "agent_instructions" not in result:
@@ -2397,30 +2366,18 @@ def search_website(
         return error_result(exc)
 
 
-def run_wiki_search(query, full_documents, document_max_chars, concepts=None, domains=None, also=None,
-                    include_documents=True):
-    """Wiki search for the combined tool. Returns (payload, error) and never raises."""
+def run_wiki_search(query, concepts=None, domains=None, also=None):
+    """Wiki search for the combined tool. Excerpts only. Returns (payload, error) and never raises."""
     try:
         queries = _clean_queries(query, also or [])
         if len(queries) == 1:
-            params = {"q": query, "limit": WIKI_POOL,
+            params = {"q": query, "limit": WIKI_POOL, "full_text": "false",
                       "concepts": ",".join(concepts or []), "domains": ",".join(domains or [])}
             if also:
                 params["also"] = " ".join(also)
-            if include_documents and full_documents:
-                params.update({"full_text": "true", "max_chars": max(500, min(int(document_max_chars), 20000))})
-            else:
-                params["full_text"] = "false"
             return get_json(f"{WIKISEARCH_URL}/api/search", WIKISEARCH_KEY, params), None
-        params = {"query": query, "queries": queries, "limit": WIKI_POOL,
+        params = {"query": query, "queries": queries, "limit": WIKI_POOL, "full_text": "false",
                   "concepts": concepts or [], "domains": domains or []}
-        if include_documents and full_documents:
-            params.update({
-                "full_text": "true",
-                "max_chars": max(500, min(int(document_max_chars), 20000)),
-            })
-        else:
-            params["full_text"] = "false"
         return post_json_with_retry(f"{WIKISEARCH_URL}/api/search", params, WIKISEARCH_KEY), None
     except Exception as exc:
         return {"results": []}, exc
@@ -2471,7 +2428,7 @@ def search_wiki(
             if identity not in seen:
                 seen.add(identity)
                 items.append(item)
-        results = items[:max(1, min(int(limit), 10))]
+        results = with_quick_link(items[:max(1, min(int(limit), 10))], resolution)
         response = {
             "query": query,
             "queries": queries,
@@ -2503,11 +2460,11 @@ def clear_search_cache():
         _search_cache.clear()
 
 
-def _search_cache_key(query, limit, full_documents, max_documents, document_max_chars, queries=None, retrieval_context=None):
+def _search_cache_key(query, limit, queries=None, retrieval_context=None):
     # Case and spacing do not change what a search finds, so they must not split the cache.
     variants = tuple(" ".join(q.lower().split()) for q in (queries or []))
     context_key = tuple(sorted((str(key), str(value)) for key, value in (retrieval_context or {}).items()))
-    return (" ".join(query.lower().split()), variants, context_key, limit, bool(full_documents), max_documents, document_max_chars)
+    return (" ".join(query.lower().split()), variants, context_key, limit, CONTRACT_VERSION)
 
 
 def _search_cache_get(key):
@@ -2652,19 +2609,14 @@ def _log_outcome(query, response, resolution=None, resolved_by=""):
         pass
 
 
-def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_documents=None, document_max_chars=12000,
-               _plan=None, _request_started=None, _include_documents=True, _ontology_resolution_ms=None,
+def search_one(query, limit=None, _plan=None, _request_started=None, _ontology_resolution_ms=None,
                _retrieval_context=None):
     """
     One query: Search Website Search and Wiki Search together using ontology resolution.
-    Results flagged best_bet or spotlight are curated pages; present them first.
-    Results come from as many different sources as possible (at most MAX_RESULTS_PER_DOMAIN
-    from any one). limit defaults to SEARCH_RESULT_COUNT.
-    Results are short excerpts that can stop mid-sentence. To read pages, call
-    get_documents once with their urls. Set full_documents to true to attach
-    full page text instead: every best bet gets one, plus up to max_documents other results
-    (default: all of them), each up to document_max_chars, within the response's total
-    character budget (uses many tokens). Third-party pages are always excerpts.
+    Returns exactly `limit` results (SEARCH_RESULT_COUNT, 6 by default) for an in-scope question: a pinned seat
+    (quick link or best bet), a feelings seat, a spotlight seat and a wiki seat when relevant, and web results for the
+    rest, from as many different sources as possible (at most MAX_RESULTS_PER_DOMAIN from any one).
+    Every result is a short excerpt that can stop mid-sentence. To read pages, call get_documents once with their urls.
     Returns a suggested question only when two readings of the question could conflict. When no concept
     matches, the question is not about the Foundation: the response has out_of_scope true, a message to
     relay, and no results.
@@ -2689,9 +2641,7 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
     )
     queries = _clean_queries(query, [q for q in _plan.get("queries", []) if q.casefold() != query.casefold()])
     queries = _queries_to_search(query, queries, _plan)   # the first one leads each search app's request
-    full_documents = bool(full_documents and _include_documents)
-    cache_key = _search_cache_key(query, limit, full_documents, max_documents, document_max_chars, queries,
-                                  _retrieval_context)
+    cache_key = _search_cache_key(query, limit, queries, _retrieval_context)
     cached = _search_cache_get(cache_key)
     if cached is not None:
         timings = {"cache_hit": True, "ontology_resolution_ms": (
@@ -2731,8 +2681,7 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
         sibling_queries = queries[1:]
         def timed_wiki_search():
             began = time.perf_counter()
-            value = run_wiki_search(queries[0], full_documents, document_max_chars,
-                                    concepts, domains, sibling_queries, include_documents=_include_documents)
+            value = run_wiki_search(queries[0], concepts, domains, sibling_queries)
             return value, round((time.perf_counter() - began) * 1000)
         wiki_future = wiki_pool.submit(timed_wiki_search)
     else:
@@ -2807,15 +2756,17 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
         item for item in normalize_results(wiki, "wiki")
         if item.get("source") in {"wiki", None, ""}
     ])
-    results, best_bet_count, spotlight_count = combine_with_best_bets(
-        wiki_items, normalize_results(website, "website"), limit
+    results, slots = assemble_results(
+        wiki_items, normalize_results(website, "website"), resolution, ontology_catalog(), limit
     )
     quality = assess_quality(resolution, results, errors)
     out_of_scope = quality["out_of_scope"]
     if out_of_scope:
         # Nothing in the ontology matched, so the wiki keyword hits are noise too: return no results at all.
-        results, best_bet_count, spotlight_count = [], 0, 0
-    if best_bet_count or spotlight_count:
+        results, slots = [], {name: 0 for name in SLOT_ORDER}
+    best_bet_count = sum(1 for x in results if x.get("best_bet"))
+    spotlight_count = sum(1 for x in results if x.get("spotlight"))
+    if slots.get("pinned") or best_bet_count or spotlight_count:
         quality["agent_instructions"] += PRIORITY_INSTRUCTIONS
     if website.get("answer_from_similar") is not None and not out_of_scope:
         quality["agent_instructions"] += SIMILAR_ANSWER_INSTRUCTIONS
@@ -2823,20 +2774,8 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
         quality["agent_instructions"] += SPOTLIGHT_INSTRUCTIONS
 
     timings["result_processing_ms"] = round((time.perf_counter() - processing_started) * 1000)
-    document_started = time.perf_counter()
-    documents_summary = None
-    if _include_documents and full_documents and results:
-        documents_summary = attach_full_documents(
-            results,
-            max(1, min(int(max_documents or limit), 20)),
-            max(500, min(int(document_max_chars), DOCUMENT_MAX_CHARS)),
-        )
-        reading = FULL_DOCUMENT_INSTRUCTIONS if documents_summary["returned"] else EXCERPT_INSTRUCTIONS
-    else:
-        reading = EXCERPT_INSTRUCTIONS
     if not out_of_scope:
-        quality["agent_instructions"] += reading
-    timings["document_fetch_ms"] = round((time.perf_counter() - document_started) * 1000)
+        quality["agent_instructions"] += EXCERPT_INSTRUCTIONS
     strip_internal(results)
     slim_results(results)
     response = {
@@ -2858,7 +2797,7 @@ def search_one(query, limit=None, full_documents=FULL_DOCUMENTS_DEFAULT, max_doc
         "count": len(results),
         "best_bet_count": best_bet_count,
         "spotlight_count": spotlight_count,
-        "full_documents": documents_summary,
+        "contract": {"version": CONTRACT_VERSION, "slots": slots},
         "results": results,
         "service_errors": errors,
         "response_guardrails": RESPONSE_GUARDRAILS,
@@ -2919,9 +2858,9 @@ def search_sujeeth_foundation(
     ] + extras)
     plan = {**plan, "queries": variants}
     response = search_one(
-        query, limit, full_documents=False,
+        query, limit,
         _plan=plan,
-        _request_started=request_started, _include_documents=False,
+        _request_started=request_started,
         _ontology_resolution_ms=ontology_resolution_ms,
         _retrieval_context=retrieval_context,
     )
