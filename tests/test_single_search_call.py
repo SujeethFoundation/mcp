@@ -228,7 +228,7 @@ def test_combined_search_never_fetches_documents(monkeypatch):
     monkeypatch.setattr(server, "fetch_document", lambda *args, **kwargs: fetched.append(args) or {"text": "page"})
     out = server.search_sujeeth_foundation.sync("how can I research a company?")
     assert not fetched
-    assert out["full_documents"] is None
+    assert "full_documents" not in out
     assert all("document" not in item for item in out["results"])
     wiki_search = next(body for url, body in calls if url.startswith(server.WIKISEARCH_URL))
     assert wiki_search["full_text"] == "false"

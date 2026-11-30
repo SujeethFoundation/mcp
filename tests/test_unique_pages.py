@@ -22,25 +22,25 @@ def test_a_best_bet_and_the_same_page_in_the_ordinary_results_appear_once_even_a
     website = [item("https://www.sujeeth.org/circle", best_bet=True, source="website", domain="sujeeth.org"),
                item("https://sujeeth.org/circle/", source="website", domain="sujeeth.org"),
                item("https://sujeeth.org/volunteer", source="website", domain="sujeeth.org")]
-    combined, best, spotlights = server.combine_with_best_bets([], website, 5)
-    assert [r["url"] for r in combined] == ["https://www.sujeeth.org/circle", "https://sujeeth.org/volunteer"] and best == 1 and spotlights == 0
+    combined, slots = server.assemble_results([], website, {}, {}, 5)
+    assert [r["url"] for r in combined] == ["https://www.sujeeth.org/circle", "https://sujeeth.org/volunteer"] and slots["pinned"] == 1
 
 
 def test_a_spotlight_and_the_same_page_in_the_ordinary_results_appear_once():
     website = [item("https://sujeeth.org/spotlight/x/", spotlight=True, source="website", domain="sujeeth.org"),
                item("https://www.sujeeth.org/spotlight/x", source="website", domain="sujeeth.org"),
                item("https://tealhq.com/post/a", source="website", domain="tealhq.com")]
-    combined, _, spotlights = server.combine_with_best_bets([], website, 5)
-    assert [r["url"] for r in combined] == ["https://sujeeth.org/spotlight/x/", "https://tealhq.com/post/a"] and spotlights == 1
+    combined, slots = server.assemble_results([], website, {}, {}, 5)
+    assert [r["url"] for r in combined] == ["https://sujeeth.org/spotlight/x/", "https://tealhq.com/post/a"] and slots["spotlight"] == 1
 
 
 def test_wiki_and_website_results_for_the_same_page_appear_once():
     wiki = [item("https://github.com/o/r/wiki/Home", source="wiki")]
     website = [item("https://github.com/o/r/wiki/home/", source="website", domain="github.com"), item("https://sujeeth.org/a", source="website", domain="sujeeth.org")]
-    combined, _, _ = server.combine_with_best_bets(wiki, website, 5)
+    combined, _ = server.assemble_results(wiki, website, {}, {}, 5)
     assert len(combined) == 2 and combined[0]["source"] == "wiki"
 
 
 def test_pages_without_an_address_are_told_apart_by_title():
-    combined, _, _ = server.combine_with_best_bets([], [{"title": "A", "source": "website"}, {"title": "a", "source": "website"}, {"title": "B", "source": "website"}], 5)
+    combined, _ = server.assemble_results([], [{"title": "A", "source": "website"}, {"title": "a", "source": "website"}, {"title": "B", "source": "website"}], {}, {}, 5)
     assert [r["title"] for r in combined] == ["A", "B"]

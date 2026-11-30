@@ -35,6 +35,7 @@ def serve(monkeypatch, answers, calls):
             raise answer
         return answer
 
+    answers = {QUICK_LINKS_URL: Reply({"quick_links": [LINK]}), **answers}
     monkeypatch.setattr(server.requests, "get", fake_get)
     monkeypatch.setattr(server, "ONTOLOGY_CATALOG_ENABLED", True)
     monkeypatch.setattr(server, "ONTOLOGY_KEY", "k")
@@ -43,6 +44,9 @@ def serve(monkeypatch, answers, calls):
 
 
 DOMAINS_URL = f"{server.ONTOLOGY_URL}/api/ontology/domains?search_enabled=true"
+QUICK_LINKS_URL = f"{server.ONTOLOGY_URL}/api/ontology/quick-links"
+LINK = {"id": "week_3_presentation", "title": "Week 3 presentation", "url": "https://go.sujeeth.org/week3",
+        "concepts": ["week_3", "presentation"], "description": "Slides for Week 3 of the Career Circle Program."}
 
 
 def plan_domains(catalog, concept="resume_resource"):
@@ -55,7 +59,7 @@ def test_a_catalog_without_domains_gets_them_from_the_ontology_app(monkeypatch):
     calls = []
     serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(SLIM), DOMAINS_URL: Reply(DOMAIN_ROWS)}, calls)
     catalog = server.ontology_catalog()
-    assert [url for url, _ in calls] == [server.ONTOLOGY_CATALOG_URL, DOMAINS_URL]
+    assert [url for url, _ in calls] == [server.ONTOLOGY_CATALOG_URL, DOMAINS_URL, QUICK_LINKS_URL]
     assert calls[1][1] == {"x-functions-key": "k"}
     assert plan_domains(catalog) == ["tealhq.com", "sujeeth.org"]
     assert catalog["domains"][0] == {"domain": "tealhq.com", "search_enabled": True, "manual_only": False,
@@ -67,7 +71,7 @@ def test_a_catalog_that_has_domains_is_not_asked_again(monkeypatch):
     raw = {**SLIM, "domains": [{"domain": "sujeeth.org", "search_enabled": True, "associated_concepts": ["resume_resource"]}]}
     serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(raw)}, calls)
     assert plan_domains(server.ontology_catalog()) == ["sujeeth.org"]
-    assert [url for url, _ in calls] == [server.ONTOLOGY_CATALOG_URL]
+    assert [url for url, _ in calls] == [server.ONTOLOGY_CATALOG_URL, QUICK_LINKS_URL]
 
 
 def test_domains_are_fetched_once_per_catalog_refresh_not_per_question(monkeypatch):
@@ -75,7 +79,33 @@ def test_domains_are_fetched_once_per_catalog_refresh_not_per_question(monkeypat
     serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(SLIM), DOMAINS_URL: Reply(DOMAIN_ROWS)}, calls)
     for _ in range(5):
         server.ontology_catalog()
-    assert len(calls) == 2
+    assert len(calls) == 3   # the catalog, the domains and the quick links, once each
+
+
+def test_the_quick_links_come_from_the_ontology_app_once_per_refresh(monkeypatch):
+    calls = []
+    serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(SLIM), DOMAINS_URL: Reply(DOMAIN_ROWS)}, calls)
+    assert server.ontology_catalog()["quick_links"] == [LINK]
+    assert [url for url, _ in calls].count(QUICK_LINKS_URL) == 1
+
+
+def test_a_catalog_that_carries_quick_links_is_not_asked_for_them(monkeypatch):
+    calls = []
+    raw = {**SLIM, "domains": [], "quick_links": [LINK]}
+    serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(raw)}, calls)
+    assert server.ontology_catalog()["quick_links"] == [LINK]
+    assert QUICK_LINKS_URL not in [url for url, _ in calls]
+
+
+def test_when_the_quick_links_route_fails_the_last_known_links_stay(monkeypatch):
+    calls = []
+    serve(monkeypatch, {server.ONTOLOGY_CATALOG_URL: Reply(SLIM), DOMAINS_URL: Reply(DOMAIN_ROWS)}, calls)
+    first = server.ontology_catalog()
+    assert first["quick_links"] == [LINK]
+    monkeypatch.setattr(server, "_ontology_catalog_loaded_at", None)
+    serve_again = {server.ONTOLOGY_CATALOG_URL: Reply(SLIM), DOMAINS_URL: Reply(DOMAIN_ROWS), QUICK_LINKS_URL: Reply({}, 503)}
+    monkeypatch.setattr(server.requests, "get", lambda url, headers=None, timeout=None: serve_again[url])
+    assert server.ontology_catalog()["quick_links"] == [LINK]
 
 
 def test_when_the_domains_route_fails_the_catalog_still_works_and_is_retried_soon(monkeypatch):

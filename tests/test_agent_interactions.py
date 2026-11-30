@@ -63,7 +63,7 @@ def test_a_page_read_says_which_domain_it_came_from(monkeypatch):
 
 def test_nothing_the_agent_reads_names_the_removed_tool():
     texts = [server.SEARCH_DESCRIPTION, server.GET_DOCUMENTS_DESCRIPTION, server.SERVER_INSTRUCTIONS,
-             server.EXCERPT_INSTRUCTIONS, server.FULL_DOCUMENT_INSTRUCTIONS, server.WIKI_DOCUMENT_INSTRUCTIONS,
+             server.EXCERPT_INSTRUCTIONS, server.WIKI_DOCUMENT_INSTRUCTIONS,
              server.GET_DOCUMENTS_INSTRUCTIONS, server.TRUNCATED_INSTRUCTIONS]
     assert not any(re.search(r"get_document\b", t) for t in texts)
 
@@ -96,7 +96,7 @@ def test_search_never_reads_page_text_automatically(monkeypatch):
     monkeypatch.setattr(server, "fetch_document", lambda *a, **k: calls.append(a) or {"text": "whole page"})
     result = server.search_sujeeth_foundation.sync("report")
     assert calls == []
-    assert result["full_documents"] is None
+    assert "full_documents" not in result
     assert "document" not in result["results"][0]
 
 

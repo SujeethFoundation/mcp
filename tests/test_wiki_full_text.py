@@ -56,7 +56,7 @@ def test_combined_search_never_reads_full_text_automatically(monkeypatch):
     assert "document" not in items["wiki"]
     assert "document" not in items["website"]
     assert seen[0]["full_text"] == "false"
-    assert result["full_documents"] is None
+    assert "full_documents" not in result
     assert "_full_text" not in items["wiki"]
 
 
@@ -77,7 +77,7 @@ def test_combined_search_does_not_attach_text_that_exceeds_the_budget(monkeypatc
     wire(monkeypatch)
     result = server.search_sujeeth_foundation.sync("volunteer")
     assert "document" not in by_source(result)["wiki"]
-    assert result["full_documents"] is None
+    assert "full_documents" not in result
 
 
 def test_search_wiki_tool_never_returns_full_page_text(monkeypatch):

@@ -15,10 +15,8 @@ def search(query="what is career circles"):
 
 
 def test_cache_key_includes_query_variants():
-    first = server._search_cache_key("research employer", 5, False, None, 12000,
-                                     ["research employer", "compare companies"])
-    second = server._search_cache_key("research employer", 5, False, None, 12000,
-                                      ["research employer", "compare roles"])
+    first = server._search_cache_key("research employer", 5, ["research employer", "compare companies"])
+    second = server._search_cache_key("research employer", 5, ["research employer", "compare roles"])
     assert first != second
 
 
