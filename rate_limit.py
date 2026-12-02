@@ -184,7 +184,7 @@ class RateLimitMiddleware:
         _log(f"rate_limited bucket={bucket} ip={ip} limit_per_minute={limit}")
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("path") in ("/healthz", "/"):
+        if scope["type"] != "http" or scope.get("path") in ("/healthz", "/", "/.well-known/openai-apps-challenge"):
             await self.app(scope, receive, send)
             return
         now = time.monotonic()
