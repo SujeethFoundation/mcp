@@ -2101,23 +2101,17 @@ CAPABILITY_BOUNDARY_INSTRUCTIONS = RESPONSE_GUARDRAILS_TEXT
 # What the agent reads when it lists the tools. They are written for the agent: what each tool is
 # for, when to use it, and what to do with what comes back. Implementation detail stays in code comments.
 SEARCH_DESCRIPTION = (
-    "Search the Sujeeth Foundation website and GitHub wiki together. Use this first for the visitor's "
-    "question. MCP uses Azure GPT-6 Luna to resolve the wording against the full ontology, follow "
-    "enabled concept relationships, and generate three distinct career-topic queries plus one optional "
-    "feeling-aware query tied to that career context. It validates the selected "
-    "concept IDs and approved website domains, then sends the primary query and its related variants together "
-    "in one request to each search service. "
-    "Do not classify a question as out of scope yourself; rely on this tool's out_of_scope result. "
-    + "Each result has a title, url, source (website or wiki) and matched "
+    "Search the Sujeeth Foundation website and GitHub wiki together for career guidance and information about "
+    "Career Circles. Use this first for the visitor's question. The server matches the question to the Foundation's "
+    "ontology of career topics, follows related topics, and searches only approved websites and the wiki. "
+    "Each result has a title, url, source (website or wiki) and matched "
     "concepts; results flagged best_bet or spotlight are curated pages. "
-    + "Every result is an excerpt that can stop mid-sentence; call get_documents separately only when needed. The response "
-    "includes agent_instructions and, only when two readings of the question could conflict, a "
-    "suggested_question to ask. If the response has out_of_scope true, the question is not about the Foundation: "
-    "relay its message and do not answer from other sources. "
-    + (f"You may pass same-topic wording variants in more_queries (up to {MAX_QUERIES} queries in one search request). " if MAX_QUERIES > 1 and TOPIC_QUERIES != 1 else "")
+    "Every result is an excerpt that can stop mid-sentence; get_documents reads full pages. The response "
+    "includes agent_instructions, a suggested_question when two readings of the question could conflict, and "
+    "out_of_scope true with a message when the question is not about careers or the Foundation. "
+    + (f"more_queries accepts same-topic wording variants (up to {MAX_QUERIES} queries in one search request). " if MAX_QUERIES > 1 and TOPIC_QUERIES != 1 else "")
     + "For separate topics, call this tool separately. A chat client may pass one compact retrieval_context with an "
-    "active feeling and career context; MCP decides whether it remains relevant. Do not request page text here; use "
-    "get_documents only when the excerpts are insufficient."
+    "active feeling and career context; the server decides whether it still applies."
 )
 
 WEBSITE_SEARCH_DESCRIPTION = (
