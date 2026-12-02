@@ -2199,6 +2199,16 @@ async def healthz(request):
     return JSONResponse({"status": "ok"})
 
 
+OPENAI_APPS_CHALLENGE = os.environ.get("OPENAI_APPS_CHALLENGE_TOKEN", "NZNqvcHzSESkejccTQQmAq6a3JAYYRkZ0ucClCYMBho")
+
+
+@mcp.custom_route("/.well-known/openai-apps-challenge", methods=["GET"])
+async def openai_apps_challenge(request):
+    """Domain verification for the OpenAI Apps directory. The token is public by design."""
+    from starlette.responses import PlainTextResponse
+    return PlainTextResponse(OPENAI_APPS_CHALLENGE, headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/status", methods=["GET"])
 async def status(request):
     """Instance, uptime, memory, CPU, tool-thread load and backend call times, for watch_all.py. Needs the trusted key

@@ -192,3 +192,8 @@ def test_middleware_uses_manifest_ranges():
     ranges.refresh()
     mw = RateLimitMiddleware(_ok_app, 1, 0, trusted=ranges, trusted_per_ip=4)
     assert [call(mw, OPENAI_IP) for _ in range(5)] == [200, 200, 200, 200, 429]
+
+
+def test_openai_apps_challenge_is_not_rate_limited():
+    mw = make(per_ip=1)
+    assert all(call(mw, STRANGER_IP, path="/.well-known/openai-apps-challenge") == 200 for _ in range(5))
