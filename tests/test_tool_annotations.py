@@ -26,6 +26,7 @@ def test_every_tool_has_all_three_hints(monkeypatch):
         assert dumped["readOnlyHint"] is True, t.name
         assert dumped["destructiveHint"] is False, t.name
         assert isinstance(dumped["openWorldHint"], bool), t.name
+        assert dumped.get("title", "").strip(), t.name   # the Connectors Directory requires a title on every tool
 
 
 def test_open_world_split(monkeypatch):

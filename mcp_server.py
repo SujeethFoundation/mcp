@@ -2172,24 +2172,23 @@ mcp = FastMCP(
 )
 
 
-def tool_annotations(open_world: bool) -> ToolAnnotations:
-    """Every tool here only reads. open_world is True when a result can come from a third-party website."""
+def tool_annotations(open_world: bool, title: str | None = None) -> ToolAnnotations:
+    """Every tool here only reads. open_world is True when a result can come from a third-party website.
+    The Connectors Directory requires every tool to carry a human-readable title."""
     return ToolAnnotations(
+        title=title,
         readOnlyHint=True,
         destructiveHint=False,
         openWorldHint=open_world,
     )
 
 
-# Closed world: the Foundation's own wiki, ontology and Function Apps.
-CLOSED_WORLD = tool_annotations(open_world=False)
-# Open world: results can include pages from approved third-party partner websites.
-OPEN_WORLD = tool_annotations(open_world=True)
-
-
 def admin_tool(fn):
     """Register a diagnostic or ontology tool only when MCP_ADMIN_TOOLS is on."""
-    return mcp.tool(annotations=CLOSED_WORLD)(in_thread(fn)) if ADMIN_TOOLS else fn
+    if not ADMIN_TOOLS:
+        return fn
+    title = fn.__name__.replace("_", " ").title()
+    return mcp.tool(annotations=tool_annotations(open_world=False, title=title))(in_thread(fn))
 
 
 @mcp.custom_route("/healthz", methods=["GET"])
@@ -2330,7 +2329,7 @@ def get_ontology_context(
         return error_result(exc)
 
 
-@mcp.tool(description=WEBSITE_SEARCH_DESCRIPTION, annotations=OPEN_WORLD)
+@mcp.tool(description=WEBSITE_SEARCH_DESCRIPTION, annotations=tool_annotations(open_world=True, title="Search Foundation Partner Websites"))
 @in_thread
 def search_website(
     query: str,
@@ -2393,7 +2392,7 @@ def run_wiki_search(query, concepts=None, domains=None, also=None):
         return {"results": []}, exc
 
 
-@mcp.tool(description=WIKI_SEARCH_DESCRIPTION, annotations=CLOSED_WORLD)
+@mcp.tool(description=WIKI_SEARCH_DESCRIPTION, annotations=tool_annotations(open_world=False, title="Search Foundation Wiki"))
 @in_thread
 def search_wiki(
     query: str,
@@ -2835,7 +2834,7 @@ def _clean_queries(query, more_queries):
     return queries[:MAX_QUERIES]
 
 
-@mcp.tool(description=SEARCH_DESCRIPTION, annotations=OPEN_WORLD, structured_output=(REPLY_FORMAT == "both"))
+@mcp.tool(description=SEARCH_DESCRIPTION, annotations=tool_annotations(open_world=True, title="Search the Sujeeth Foundation"), structured_output=(REPLY_FORMAT == "both"))
 @in_thread
 def search_sujeeth_foundation(
     query: str,
@@ -2964,7 +2963,7 @@ def explain_fetch_error(exc):
     return error_result(exc).get("error", "Could not read the document.")
 
 
-@mcp.tool(description=GET_DOCUMENTS_DESCRIPTION, annotations=OPEN_WORLD, structured_output=(REPLY_FORMAT == "both"))
+@mcp.tool(description=GET_DOCUMENTS_DESCRIPTION, annotations=tool_annotations(open_world=True, title="Read Full Pages"), structured_output=(REPLY_FORMAT == "both"))
 @in_thread
 def get_documents(urls: list[str], max_chars: int = DOCUMENT_DEFAULT_CHARS) -> dict[str, Any]:
     """Read the full text of the pages behind search results. The agent-facing description is GET_DOCUMENTS_DESCRIPTION."""
