@@ -12,7 +12,7 @@ def _tools(monkeypatch):
 
 def test_server_name(monkeypatch):
     server, _ = _tools(monkeypatch)
-    assert server.mcp.name == "Sujeeth Foundation Graph"
+    assert server.mcp.name == "Career Compass by the Sujeeth Foundation"
 
 
 def test_every_tool_has_all_three_hints(monkeypatch):

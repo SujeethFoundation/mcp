@@ -2158,7 +2158,7 @@ SERVER_INSTRUCTIONS = (
 # ------------------------------------------------------------
 
 mcp = FastMCP(
-    "Sujeeth Foundation Graph",
+    "Career Compass by the Sujeeth Foundation",
     instructions=SERVER_INSTRUCTIONS,
     host=MCP_HOST,
     port=MCP_PORT,
