@@ -10,6 +10,10 @@ def _fresh_search_cache(monkeypatch):
     server = sys.modules.get("mcp_server")
     if server is not None:
         monkeypatch.setattr(server, "SEARCH_CACHE_SECONDS", 0)
+        # The catalog refresh runs on the question's path in tests, so a test sees the refresh it triggers.
+        # tests/test_ontology_seam.py turns the background refresh on for itself.
+        monkeypatch.setattr(server, "ONTOLOGY_BACKGROUND_REFRESH", False)
+        monkeypatch.setattr(server, "_catalog_attempted_at", None)
         def model_plan(query, catalog=None):
             text = query.lower()
             if any(term in text for term in ("vodka", "gin fizz", "directions to a bar", "weather")):
