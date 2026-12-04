@@ -35,3 +35,13 @@ def test_intents_come_from_the_list_in_v2_and_from_the_edges_in_v1():
 def test_malformed_pairs_are_dropped():
     data = server.expand_feelings_edges({**V2, "feelings_api_edges": [["a"], ["b", 3], "c", ["d", "e"]]})
     assert [(r["subject"], r["object"]) for r in data["relationships"][1:]] == [("d", "e")]
+
+
+def test_the_model_packet_lists_the_feeling_intents_only_for_a_feeling_question():
+    catalog = {**V2, "classes": [{"id": "nervous", "name": "Nervous", "mood_meter": {"quadrant": "red"}},
+                                 {"id": "interviewing", "name": "Interviewing"}]}
+    with_feeling = server.compact_ontology_catalog(catalog, {"nervous", "interviewing"})
+    without = server.compact_ontology_catalog(catalog, {"interviewing"})
+    assert with_feeling["feeling_intents"] == ["recognition", "regulation"]
+    assert "feeling_intents" not in without
+    assert "`feeling_intents`" in server.ONTOLOGY_RESOLUTION_PROMPT

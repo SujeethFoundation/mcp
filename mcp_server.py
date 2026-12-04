@@ -805,8 +805,12 @@ def assemble_results(wiki_items, website_items, resolution, catalog, limit):
     feeling = (resolution.get("query_plan") or {}).get("feeling_query") if isinstance(resolution, dict) else None
     feeling_key = " ".join(feeling.casefold().split()) if isinstance(feeling, str) and feeling.strip() else None
     if feeling_key:
-        found = merge_sources([x for x in fresh(wiki_items) if feeling_key in _for_queries(x)],
-                              [x for x in fresh(website_items) if feeling_key in _for_queries(x)])
+        # Website first, then the wiki. For a single seat, alternating wiki first gave it to the wiki whenever both had
+        # a hit, and the wiki's keyword ranking lifts an overview that links to many loosely matching pages above a page
+        # about the feeling ("managing nervousness before a job interview" seated the Foundation Overview). The website
+        # search ranks the phrase by meaning; the wiki fills the seat when the website has nothing for it.
+        found = ([x for x in fresh(website_items) if feeling_key in _for_queries(x)]
+                 + [x for x in fresh(wiki_items) if feeling_key in _for_queries(x)])
         if found:
             seat(found[0], "feelings")
 
@@ -1041,11 +1045,8 @@ _ontology_plan_cache = {}  # (query, ontology version, model) -> (expires, valid
 _ontology_plan_cache_lock = threading.Lock()
 _ontology_plan_inflight: dict[tuple[str, Any, str], Future] = {}
 TOPIC_QUERY_COUNT = 3
-# Universal search needs three career-topic paths plus room for one optional feeling path.
-# Keep the setting bounded, but never silently reduce the retrieval contract below four slots.
-MAX_RESOLVED_QUERIES = max(TOPIC_QUERY_COUNT + 1, min(int(setting("SEARCH_MAX_QUERIES", "4") or 4), 5))
 ONTOLOGY_RESOLUTION_PROMPT = f"""Route the user's question for the Sujeeth Foundation using the supplied ontology candidate packet. Match against concept names, definitions, aliases, query phrases, and relevant relationships; do not infer Foundation topics from general knowledge. Return only concept IDs present in the supplied packet. Relationship edges are subject-predicate-object triples; `predicate_search_behavior` gives the default retrieval rule, with any edge-level `search_behavior` overriding it.
-Return direct concept IDs for the user's topic. Also return the Mood Meter feeling IDs explicitly identified or clearly described in the question, and at most one canonical intent from the ontology's relationship intent tags when a feeling is present. Add related IDs only when an ontology relationship supports generic retrieval. For `illustrates`, a matched object may retrieve its subject as an example; never reverse that direction. Do not use an edge marked `retrieval.general_search_expand=false` or `retrieval.search_expansion=feelings_api_only` for generic expansion; those are resolved only by the Feelings API. Follow other relationships only as their declared search behavior allows. Return only IDs in the ontology.
+Return direct concept IDs for the user's topic. Also return the Mood Meter feeling IDs explicitly identified or clearly described in the question, and at most one canonical intent, copied exactly from `feeling_intents`, when a feeling is present. Add related IDs only when an ontology relationship supports generic retrieval. For `illustrates`, a matched object may retrieve its subject as an example; never reverse that direction. Do not use an edge marked `retrieval.general_search_expand=false` or `retrieval.search_expansion=feelings_api_only` for generic expansion; those are resolved only by the Feelings API. Follow other relationships only as their declared search behavior allows. Return only IDs in the ontology.
 Preserve the user's intent. A `conversation_context` field names the feeling and the career context that are active in the conversation so far, taken from the last turn or from a summary of it; both count as active. Use it when the current question continues that career context, including a short follow-up that does not repeat the topic ("is there an easy way to research a person?" after networking is a networking question), and include that career context's concept in matched_concepts when you do. Ignore it when the question is about something else. Return exactly {TOPIC_QUERY_COUNT} distinct, short `topic_queries` for the active career question: one direct answer path, one related concept or approach, and one practical guidance or example path. Do not make superficial rewrites of the same query. When a feeling is explicitly identified or clearly remains relevant through `conversation_context`, return one `feeling_query` that addresses that feeling in the active career context. For example, use "managing nervousness when networking", never anxiety in general. Do not invent a feeling, and return null for `feeling_query` when no feeling is relevant or no active career context is present. Ask one clarification only when two materially different in-scope interpretations remain. An empty direct matched_concepts list means out of scope. A lack of search results does not mean out of scope. Set `tool_intent` to "asked" when the person asks for a tool, app, site or software that could help, to "fits" when the question is a practical how-to where a tool would be a natural next step, and otherwise to "none"; use "none" for a question that is only about a feeling."""
 
 ONTOLOGY_PLAN_SCHEMA = {
@@ -1344,8 +1345,18 @@ def compact_ontology_catalog(catalog, concept_ids=None, detailed_ids=None, relat
             if relationship_rule and relationship_rule != predicate_rule:
                 edge["search_behavior"] = relationship_rule
             edges.append(edge)
-    return {"ontology_version": catalog.get("ontology_version"), "classes": classes,
-            "relationships": edges, "predicate_search_behavior": predicate_search_behavior}
+    packet = {"ontology_version": catalog.get("ontology_version"), "classes": classes,
+              "relationships": edges, "predicate_search_behavior": predicate_search_behavior}
+    # The prompt asks for one intent from this list when a feeling is present. The edges that carry the intents are
+    # Feelings-API-only and never sent, so without the list the model could only guess (and validate_ontology_plan
+    # drops a guess). Sent only when the packet holds a feeling: about 300 characters.
+    feeling_ids = {str(c.get("id")) for c in catalog.get("classes", []) if isinstance(c, dict)
+                   and isinstance(c.get("mood_meter"), dict)}
+    if any(c.get("id") in feeling_ids for c in classes):
+        intents = sorted(feeling_intents(catalog))
+        if intents:
+            packet["feeling_intents"] = intents
+    return packet
 
 
 def _responses_output_text(payload):
