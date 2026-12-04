@@ -872,6 +872,35 @@ ONTOLOGY_CATALOG_URL = f"{ONTOLOGY_URL}/api/ontology/catalog"
 ONTOLOGY_CATALOG_ENABLED = not setting("MCP_ONTOLOGY_URL") and setting("MCP_ONTOLOGY_CATALOG", "true").lower() not in ("0", "false", "no")
 
 
+FEELINGS_EDGE_RETRIEVAL = {"general_search_expand": False, "search_expansion": "feelings_api_only"}
+
+
+def expand_feelings_edges(data):
+    """Catalog version 2 sends the Feelings-API-only edges as [subject, object] pairs (feelings_api_edges) with their
+    intent vocabulary (feeling_intents), instead of as full relationships, which were a third of the catalog. This
+    puts them back as illustrates edges carrying the feelings-only flags, so every reader sees what it saw before:
+    generic expansion skips them, linked pairs still count them. A catalog without the field (version 1, or the raw
+    file) is returned unchanged."""
+    pairs = data.get("feelings_api_edges")
+    if not isinstance(pairs, list):
+        return data
+    restored = [{"id": f"{s}_illustrates_{o}", "subject": s, "predicate": "illustrates", "object": o,
+                 "retrieval": dict(FEELINGS_EDGE_RETRIEVAL)}
+                for pair in pairs if isinstance(pair, (list, tuple)) and len(pair) == 2
+                for s, o in [pair] if isinstance(s, str) and isinstance(o, str)]
+    relationships = [r for r in data.get("relationships") or [] if isinstance(r, dict)]
+    return {**data, "relationships": relationships + restored}
+
+
+def feeling_intents(catalog):
+    """The intent tags a feeling question may carry: catalog v2 lists them; older catalogs carry them on the edges."""
+    listed = catalog.get("feeling_intents")
+    if isinstance(listed, list):
+        return {str(tag) for tag in listed if isinstance(tag, str)}
+    return {str(tag) for rel in catalog.get("relationships", []) if isinstance(rel, dict)
+            for tag in ((rel.get("retrieval") or {}).get("intent_tags") or []) if isinstance(tag, str)}
+
+
 def fetch_ontology_json(timeout):
     """The ontology as a dict: the slim catalog from the ontology app, else the raw file. Raises when neither answers
     with an ontology (a dict with a list of classes), so a bad answer never replaces a good catalog."""
@@ -886,7 +915,7 @@ def fetch_ontology_json(timeout):
             response.raise_for_status()
             data = response.json()
             if isinstance(data, dict) and isinstance(data.get("classes"), list):
-                return data
+                return expand_feelings_edges(data)
             error = ValueError("not an ontology")
         except Exception as exc:
             error = exc
@@ -1431,8 +1460,7 @@ def validate_ontology_plan(result, query, catalog, allowed_ids=None, retrieval_c
     feeling_ids = {str(row["id"]) for row in catalog["classes"]
                    if isinstance(row, dict) and row.get("id") and isinstance(row.get("mood_meter"), dict)}
     feelings = list(dict.fromkeys(x for x in result.get("feelings", []) if isinstance(x, str) and x in feeling_ids))
-    intent_tags = {str(tag) for rel in catalog.get("relationships", []) if isinstance(rel, dict)
-                   for tag in ((rel.get("retrieval") or {}).get("intent_tags") or []) if isinstance(tag, str)}
+    intent_tags = feeling_intents(catalog)
     requested_intent = result.get("intent")
     intent = requested_intent if isinstance(requested_intent, str) and requested_intent in intent_tags else None
     # A model may identify a concept as related only when an enabled ontology edge supports retrieval.
