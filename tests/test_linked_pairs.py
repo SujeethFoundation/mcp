@@ -35,9 +35,10 @@ ONTOLOGY = {
 }
 
 
-def reset(monkeypatch):
+def reset(monkeypatch, catalog=None):
     monkeypatch.setattr(server, "_linked_pairs", None)
-    monkeypatch.setattr(server, "_linked_pairs_loaded_at", None)
+    monkeypatch.setattr(server, "_linked_pairs_catalog", None)
+    monkeypatch.setattr(server, "ontology_catalog", lambda: catalog)
 
 
 def test_expand_and_boost_links_are_one_answer_and_suppress_links_are_not():
@@ -67,39 +68,25 @@ def test_an_older_ontology_without_effects_still_links_illustrates_only():
     assert server.pairs_from_ontology(old) == {frozenset(("x", "y"))}
 
 
-def test_the_pairs_are_reloaded_after_the_refresh_interval(monkeypatch):
-    reset(monkeypatch)
-    calls = []
-    versions = [{"classes": [], "relationships": [{"subject": "x", "predicate": "illustrates", "object": "y"}]},
-                {"classes": [], "relationships": [{"subject": "m", "predicate": "illustrates", "object": "n"}]}]
-
-    def fake_get(url, headers=None, timeout=None):
-        calls.append(url)
-        return Reply(versions[len(calls) - 1])
-
-    monkeypatch.setattr(server.requests, "get", fake_get)
+def test_the_pairs_follow_the_catalog_in_use(monkeypatch):
+    first = {"classes": [], "relationships": [{"subject": "x", "predicate": "illustrates", "object": "y"}]}
+    second = {"classes": [], "relationships": [{"subject": "m", "predicate": "illustrates", "object": "n"}]}
+    reset(monkeypatch, first)
     assert server.linked_concept_pairs() == {frozenset(("x", "y"))}
-    assert server.linked_concept_pairs() == {frozenset(("x", "y"))} and len(calls) == 1
-    monkeypatch.setattr(server, "_linked_pairs_loaded_at", time.monotonic() - server.LINKED_PAIRS_REFRESH_SECONDS - 1)
-    assert server.linked_concept_pairs() == {frozenset(("m", "n"))} and len(calls) == 2
+    assert server.linked_concept_pairs() is server.linked_concept_pairs()   # worked out once per catalog
+    monkeypatch.setattr(server, "ontology_catalog", lambda: second)
+    assert server.linked_concept_pairs() == {frozenset(("m", "n"))}       # a new catalog, new pairs, no download
 
 
-def test_a_failed_refresh_keeps_the_last_good_pairs_and_retries(monkeypatch):
-    reset(monkeypatch)
+def test_the_pairs_cost_no_request_of_their_own(monkeypatch):
+    reset(monkeypatch, {"classes": [], "relationships": [{"subject": "x", "predicate": "illustrates", "object": "y"}]})
+    monkeypatch.setattr(server.requests, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no request")))
+    assert server.linked_concept_pairs() == {frozenset(("x", "y"))}
+
+
+def test_without_a_catalog_the_last_pairs_or_none(monkeypatch):
+    reset(monkeypatch, None)
+    assert server.linked_concept_pairs() == set()
     good = {frozenset(("x", "y"))}
     monkeypatch.setattr(server, "_linked_pairs", good)
-    monkeypatch.setattr(server, "_linked_pairs_loaded_at", time.monotonic() - server.LINKED_PAIRS_REFRESH_SECONDS - 1)
-
-    def boom(url, headers=None, timeout=None):
-        raise RuntimeError("down")
-
-    monkeypatch.setattr(server.requests, "get", boom)
     assert server.linked_concept_pairs() == good
-    assert server._linked_pairs is good  # still stale, so the next question tries again
-
-
-def test_a_first_load_failure_is_not_cached(monkeypatch):
-    reset(monkeypatch)
-    monkeypatch.setattr(server.requests, "get", lambda url, headers=None, timeout=None: (_ for _ in ()).throw(RuntimeError("down")))
-    assert server.linked_concept_pairs() == set()
-    assert server._linked_pairs is None
