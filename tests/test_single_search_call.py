@@ -418,7 +418,7 @@ def test_a_matched_question_with_no_approved_domain_does_not_ask(monkeypatch):
 
 
 def test_one_clear_match_with_a_weaker_one_is_not_ambiguous(monkeypatch):
-    monkeypatch.setattr(server, "_linked_pairs", set())
+    monkeypatch.setattr(server, "linked_concept_pairs", lambda: set())
     resolution = {"status": "resolved", "matched_concepts": ["a", "b"], "domains": ["sujeeth.org"],
                   "concept_matches": [{"concept_id": "a", "name": "A", "confidence": 0.9},
                                       {"concept_id": "b", "name": "B", "confidence": 0.4}]}
@@ -473,7 +473,7 @@ def test_without_a_spotlight_the_agent_is_not_told_about_one(monkeypatch):
 
 
 def test_concepts_the_ontology_links_with_illustrates_are_not_a_close_call(monkeypatch):
-    monkeypatch.setattr(server, "_linked_pairs", {frozenset(("resume_resource", "week_3"))})
+    monkeypatch.setattr(server, "linked_concept_pairs", lambda: {frozenset(("resume_resource", "week_3"))})
     resolution = {"status": "resolved", "matched_concepts": ["resume_resource", "week_3"], "domains": ["sujeeth.org"],
                   "concept_matches": [{"concept_id": "resume_resource", "name": "Resume Resource", "confidence": 0.62},
                                       {"concept_id": "week_3", "name": "Week 3", "confidence": 0.60}]}

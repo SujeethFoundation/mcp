@@ -859,9 +859,8 @@ def resolution_summary(data):
 # Week 3, or networking supports referral) are one answer, not two competing readings. Each predicate in the public
 # ontology file says what it does to a search: "expand" and "boost" predicates link concepts that answer together;
 # "suppress" predicates (is_distinct_from, precedes) keep concepts apart, so a tie between them is still asked about.
-# The pairs are loaded from the ontology file and refreshed every LINKED_PAIRS_REFRESH_HOURS (default 24), so a running
-# instance follows an ontology change without a restart. If the file cannot be loaded the set stays as it was (empty on
-# the first try) and the close-match question is asked as before.
+# The pairs come from the catalog in use (linked_concept_pairs), so they follow an ontology change as soon as the catalog
+# does. With no catalog the set is empty and the close-match question is asked as before.
 MCP_ONTOLOGY_JSON_URL = setting(
     "MCP_ONTOLOGY_URL", "https://raw.githubusercontent.com/SujeethFoundation/ontology/main/ontology/ontology.json"
 )
@@ -901,29 +900,44 @@ def feeling_intents(catalog):
             for tag in ((rel.get("retrieval") or {}).get("intent_tags") or []) if isinstance(tag, str)}
 
 
-def fetch_ontology_json(timeout):
+NOT_MODIFIED = object()   # fetch_ontology_json's answer when the catalog matches the ETag we hold
+
+
+def fetch_ontology_json(timeout, etag=None):
     """The ontology as a dict: the slim catalog from the ontology app, else the raw file. Raises when neither answers
-    with an ontology (a dict with a list of classes), so a bad answer never replaces a good catalog."""
+    with an ontology (a dict with a list of classes), so a bad answer never replaces a good catalog.
+
+    With etag (the catalog's ETag from the last load), the catalog request is conditional: the ontology app answers 304
+    with no body when nothing in the catalog changed, and this returns NOT_MODIFIED. A catalog's own ETag is kept in
+    its "_etag" field."""
     sources = []
     if ONTOLOGY_CATALOG_ENABLED:
-        sources.append((ONTOLOGY_CATALOG_URL, {"x-functions-key": ONTOLOGY_KEY} if ONTOLOGY_KEY else {}))
+        headers = {"x-functions-key": ONTOLOGY_KEY} if ONTOLOGY_KEY else {}
+        if etag:
+            headers = {**headers, "If-None-Match": etag}
+        sources.append((ONTOLOGY_CATALOG_URL, headers))
     sources.append((MCP_ONTOLOGY_JSON_URL, {}))
     error = None
     for url, headers in sources:
         try:
             response = requests.get(url, headers=headers, timeout=timeout)
+            if etag and url == ONTOLOGY_CATALOG_URL and getattr(response, "status_code", 200) == 304:
+                return NOT_MODIFIED
             response.raise_for_status()
             data = response.json()
             if isinstance(data, dict) and isinstance(data.get("classes"), list):
-                return expand_feelings_edges(data)
+                data = expand_feelings_edges(data)
+                tag = (getattr(response, "headers", None) or {}).get("ETag") if url == ONTOLOGY_CATALOG_URL else None
+                return {**data, "_etag": tag} if isinstance(tag, str) and tag else data
             error = ValueError("not an ontology")
         except Exception as exc:
             error = exc
     raise error or RuntimeError("no ontology source")
-LINKED_PAIRS_REFRESH_SECONDS = max(60.0, float(setting("LINKED_PAIRS_REFRESH_HOURS", "24") or 24) * 3600)
+
+
 LINKING_EFFECTS = {"expand", "boost"}
-_linked_pairs: set | None = None
-_linked_pairs_loaded_at: float | None = None
+_linked_pairs: set | None = None   # the pairs of _linked_pairs_catalog
+_linked_pairs_catalog: dict | None = None
 
 
 def pairs_from_ontology(data: dict) -> set:
@@ -951,16 +965,15 @@ def pairs_from_ontology(data: dict) -> set:
 
 
 def linked_concept_pairs():
-    global _linked_pairs, _linked_pairs_loaded_at
-    now = time.monotonic()
-    stale = _linked_pairs_loaded_at is not None and now - _linked_pairs_loaded_at > LINKED_PAIRS_REFRESH_SECONDS
-    if _linked_pairs is None or stale:
-        try:
-            pairs = pairs_from_ontology(fetch_ontology_json(min(5, TIMEOUT)))
-        except Exception:
-            # Do not cache a failure: keep the last good set (empty on the first try) and try again next question.
-            return _linked_pairs or set()
-        _linked_pairs, _linked_pairs_loaded_at = pairs, now
+    """The linked concept pairs of the catalog in use. They come from the same catalog the question was resolved with, so
+    they change when it does (they used to come from a separate download refreshed once a day, which could lag an
+    ontology deploy by up to 24 hours), and they cost no request of their own."""
+    global _linked_pairs, _linked_pairs_catalog
+    catalog = ontology_catalog()
+    if catalog is None:
+        return _linked_pairs or set()
+    if _linked_pairs is None or catalog is not _linked_pairs_catalog:
+        _linked_pairs, _linked_pairs_catalog = pairs_from_ontology(catalog), catalog
     return _linked_pairs
 
 
@@ -1080,38 +1093,120 @@ def fetch_quick_links(timeout):
     return [row for row in rows if isinstance(row, dict)]
 
 
-def ontology_catalog() -> dict | None:
-    """Load the public ontology catalog used by the AI resolver and domain authorization."""
-    global _ontology_catalog, _ontology_catalog_loaded_at
+# The catalog is refreshed every ONTOLOGY_CATALOG_REFRESH_SECONDS. Once one is loaded, a due refresh runs in the
+# background and questions keep the catalog in hand, so no question waits on the ontology app. Only the first load (or a
+# load after every earlier one failed) is on a question's path, and one at a time: questions that arrive while it runs
+# wait for it instead of each calling the ontology app. MCP_ONTOLOGY_BACKGROUND_REFRESH=false refreshes on the question's
+# path as before.
+ONTOLOGY_BACKGROUND_REFRESH = setting("MCP_ONTOLOGY_BACKGROUND_REFRESH", "true").lower() not in ("0", "false", "no")
+_catalog_load_lock = threading.Lock()        # one load at a time
+_catalog_state_lock = threading.Lock()
+_catalog_refreshing = False                  # a background refresh is running
+_catalog_attempted_at: float | None = None   # when the last load finished, so a question that waited on it does not repeat it
+_catalog_counts = {"loads": 0, "not_modified": 0, "failures": 0, "background": 0}   # for /status
+
+
+def _refresh_catalog():
+    """Load the catalog once. Keeps the last good catalog when the ontology app fails or answers badly."""
+    global _catalog_attempted_at
     now = time.monotonic()
-    if _ontology_catalog is not None and _ontology_catalog_loaded_at is not None and now - _ontology_catalog_loaded_at < ONTOLOGY_CATALOG_REFRESH_SECONDS:
-        return _ontology_catalog
+    previous = _ontology_catalog
     try:
-        catalog, loaded_at = fetch_ontology_json(min(5, TIMEOUT)), now
+        _load_catalog(now, previous)
+    finally:
+        _catalog_attempted_at = time.monotonic()
+
+
+def _load_catalog(now, previous):
+    global _ontology_catalog, _ontology_catalog_loaded_at
+    try:
+        fetched = fetch_ontology_json(min(5, TIMEOUT), etag=(previous or {}).get("_etag"))
+        if fetched is NOT_MODIFIED:
+            _catalog_counts["not_modified"] += 1
+            if previous.get("_complete"):
+                # Nothing changed, and this catalog carried its own domains and quick links, so the ETag covered them.
+                _ontology_catalog_loaded_at = now
+                return
+            # An older catalog that did not carry them: the catalog is unchanged, but ask for them again below.
+            fetched = {key: value for key, value in previous.items() if key not in ("domains", "quick_links")}
+        catalog, loaded_at = fetched, now
+        complete = "domains" in catalog and "quick_links" in catalog
         if "domains" not in catalog:
-            # The slim catalog leaves the domains out, and without them no concept resolves to a search domain, so the
-            # website search never runs. Ask the ontology app for the search-enabled ones.
+            # A catalog before version 2 leaves the domains out, and without them no concept resolves to a search
+            # domain, so the website search never runs. Ask the ontology app for the search-enabled ones.
             try:
                 catalog = {**catalog, "domains": fetch_search_domains(min(5, TIMEOUT))}
             except Exception as exc:
-                previous = (_ontology_catalog or {}).get("domains")
-                catalog = {**catalog, "domains": previous or []}
-                print(f"ontology_domains_unavailable {type(exc).__name__}: using {'the last known' if previous else 'no'} "
+                previous_domains = (previous or {}).get("domains")
+                catalog = {**catalog, "domains": previous_domains or []}
+                print(f"ontology_domains_unavailable {type(exc).__name__}: using {'the last known' if previous_domains else 'no'} "
                       "domains", file=sys.stderr, flush=True)
-                if not previous:
+                if not previous_domains:
                     loaded_at = now - ONTOLOGY_CATALOG_REFRESH_SECONDS + ONTOLOGY_DOMAINS_RETRY_SECONDS
         if "quick_links" not in catalog:
-            # The slim catalog leaves the quick links out; they are a short list, so ask for them with each refresh.
+            # A catalog before version 2 leaves the quick links out; they are a short list, so ask for them with each refresh.
             try:
                 catalog = {**catalog, "quick_links": fetch_quick_links(min(5, TIMEOUT))}
             except Exception as exc:
-                catalog = {**catalog, "quick_links": (_ontology_catalog or {}).get("quick_links") or []}
+                catalog = {**catalog, "quick_links": (previous or {}).get("quick_links") or []}
                 print(f"ontology_quick_links_unavailable {type(exc).__name__}: using the last known links",
                       file=sys.stderr, flush=True)
-        _ontology_catalog, _ontology_catalog_loaded_at = catalog, loaded_at
-    except Exception:
-        pass  # A failed catalog read cannot turn an unknown question into an in-scope one.
+        _ontology_catalog, _ontology_catalog_loaded_at = {**catalog, "_complete": complete}, loaded_at
+        _catalog_counts["loads"] += 1
+    except Exception as exc:
+        _catalog_counts["failures"] += 1
+        print(f"ontology_catalog_unavailable {type(exc).__name__}: keeping the "
+              f"{'last known' if previous is not None else 'missing'} catalog", file=sys.stderr, flush=True)
+
+
+def _refresh_catalog_in_background():
+    global _catalog_refreshing
+    with _catalog_state_lock:
+        if _catalog_refreshing:
+            return
+        _catalog_refreshing = True
+
+    def run():
+        global _catalog_refreshing
+        try:
+            with _catalog_load_lock:
+                _refresh_catalog()
+            _catalog_counts["background"] += 1
+        finally:
+            with _catalog_state_lock:
+                _catalog_refreshing = False
+
+    threading.Thread(target=run, name="ontology-catalog-refresh", daemon=True).start()
+
+
+def _catalog_is_fresh(now):
+    return (_ontology_catalog is not None and _ontology_catalog_loaded_at is not None
+            and now - _ontology_catalog_loaded_at < ONTOLOGY_CATALOG_REFRESH_SECONDS)
+
+
+def ontology_catalog() -> dict | None:
+    """The ontology catalog used by the resolver, domain authorization, quick links and linked pairs."""
+    now = time.monotonic()
+    if _catalog_is_fresh(now):
+        return _ontology_catalog
+    if _ontology_catalog is not None and ONTOLOGY_BACKGROUND_REFRESH:
+        _refresh_catalog_in_background()
+        return _ontology_catalog
+    with _catalog_load_lock:
+        # Another question may have loaded it, or tried and failed, while this one waited: do not call again.
+        if not _catalog_is_fresh(time.monotonic()) and not (_catalog_attempted_at is not None and _catalog_attempted_at >= now):
+            _refresh_catalog()
     return _ontology_catalog
+
+
+def ontology_version_key(catalog):
+    """What a cached plan is tied to: the ontology version and, when the catalog came from the ontology app, its ETag.
+    The ETag changes with any change to the catalog, so a plan never outlives an alias or domain edit that was shipped
+    without a version bump."""
+    catalog = catalog or {}
+    etag = catalog.get("_etag")
+    version = catalog.get("ontology_version")
+    return f"{version}|{etag}" if isinstance(etag, str) and etag else version
 
 
 def ontology_candidate_ids(query, catalog):
@@ -1319,7 +1414,7 @@ def clear_ontology_plan_cache():
 
 def _ontology_plan_cache_key(query, catalog, retrieval_context=None):
     context_key = tuple(sorted((str(key), str(value)) for key, value in (retrieval_context or {}).items()))
-    return (" ".join((query or "").casefold().split()), catalog.get("ontology_version"), ONTOLOGY_MODEL_NAME, context_key)
+    return (" ".join((query or "").casefold().split()), ontology_version_key(catalog), ONTOLOGY_MODEL_NAME, context_key)
 
 
 def _ontology_plan_cache_get(key):
@@ -1515,9 +1610,13 @@ def validate_ontology_plan(result, query, catalog, allowed_ids=None, retrieval_c
         feeling_query = None
     else:
         feeling_query = " ".join(feeling_query.split())
-        if (not feeling_query or len(feeling_query) > 300 or
-                feeling_query.casefold() in {q.casefold() for q in topic_queries}):
+        if not feeling_query or len(feeling_query) > 300 or feeling_query.casefold() == query.strip().casefold():
             feeling_query = None
+        elif feeling_query.casefold() in {q.casefold() for q in topic_queries}:
+            # The model also used its feeling query as a topic query. It used to be dropped as a feeling query, which
+            # left the feelings seat empty on exactly the questions that name a feeling. Keep it as the feeling query
+            # (it fills that seat) and drop the copy from the topic queries, so the same search is not run twice.
+            topic_queries = [q for q in topic_queries if q.casefold() != feeling_query.casefold()]
     queries = topic_queries + ([feeling_query] if feeling_query else [])
     tool_intent = result.get("tool_intent") if result.get("tool_intent") in ("asked", "fits") else "none"
     suggested = result.get("suggested_question")
@@ -2247,6 +2346,9 @@ async def status(request):
         "tool_pool": {"threads": TOOL_THREADS, "in_flight": in_flight, "queued": max(0, in_flight - TOOL_THREADS), "peak_in_flight": peak},
         "downstream": downstream_stats(),
         "ontology_resolution": resolution_counts(),
+        "ontology_catalog": {**_catalog_counts, "version": ontology_version_key(_ontology_catalog),
+                             "age_seconds": (round(time.monotonic() - _ontology_catalog_loaded_at)
+                                             if _ontology_catalog_loaded_at is not None else None)},
         "outcome_log": {"enabled": outcome_log.enabled, **outcome_log.stats},
     }, headers={"Cache-Control": "no-store"})
 
