@@ -60,7 +60,7 @@ Architecture docs, in the website repo's `architecture/` folder: [platform archi
 
 A seat with no candidate goes to web, and a web shortfall is backfilled from leftover wiki pages and then from the per-source cap, so the count holds. A page appears once. The response carries `contract: {version, slots}`. `search_website` and `search_wiki` put a matching quick link first. Quick links are fetched from the ontology app's `/api/ontology/quick-links` with each catalog refresh (the slim catalog leaves them out), and a question that is exactly a quick link's concepts is resolved locally without the model. The spec is `claude/results-contract-spec.md` in the Sujeeth.org project.
 
-**Related searches.** The MCP model produces up to `SEARCH_MAX_QUERIES` (default 3) query variants for the same user question. MCP sends those variants together in one request to each search service. Same-topic variants can also be supplied with `more_queries`; separate topics should use separate tool calls so each gets its own ontology validation and filters.
+**Related searches.** The MCP model produces three topic query variants, plus one feeling query when a feeling is anchored to a career topic, for the same user question. MCP sends those variants together in one request to each search service. Same-topic variants can also be supplied with `more_queries`; separate topics should use separate tool calls so each gets its own ontology validation and filters.
 
 
 All search tools return excerpts. They do not fetch page text automatically. The Chat Agent calls `get_documents` for selected result URLs when the excerpts do not answer the question. The tool descriptions and server instructions that agents read are built from one set of constants in `mcp_server.py`.
@@ -154,6 +154,12 @@ cache; answers shared between instances live here, keyed by plan. Expired table 
 | `MCP_ONTOLOGY_URL` | not set | A raw ontology file URL. When set, it is the only source of the ontology for MCP's resolver and relationship checks. When not set, MCP reads the slim catalog from `ONTOLOGY_URL` (`/api/ontology/catalog`, sent with `ONTOLOGY_FUNCTION_KEY`) and falls back to the file on the `main` branch of `SujeethFoundation/ontology` if the app does not answer |
 | `MCP_ONTOLOGY_CATALOG` | `true` | Set to `false` to skip the slim catalog and read the GitHub file |
 | `MCP_ONTOLOGY_BACKGROUND_REFRESH` | `true` | The catalog refreshes every 5 minutes with a conditional request (304 when unchanged). Once one is loaded, a due refresh runs in the background so no question waits on the ontology app; only the first load is on a question's path, one at a time. Set to `false` to refresh on the question's path. `/status` shows `ontology_catalog` loads, 304s, failures and age |
+| `SEARCH_MAX_QUERIES` | `4` | Searches one tool call may combine (the question plus `more_queries`), 4 to 5 |
+| `SEARCH_CANDIDATE_POOL` | `20` | Website results asked for before the results contract picks its seats |
+| `SEARCH_CACHE_MAX_ENTRIES` / `DOCUMENT_CACHE_MAX_ENTRIES` | `2000` / `300` | Size caps of the in-memory search and `get_documents` caches |
+| `REPLY_FORMAT` | `structured` | How a tool reply travels: `structured` (structuredContent only), `text`, or `both` |
+| `WARMUP_QUERIES`, `WARMUP_INTERVAL_SECONDS`, `WARMUP_DELAY_SECONDS`, `WARMUP_PAGES_PER_QUERY` | built-in list, `300`, `10`, `2` | Background searches that keep the search apps and page cache warm. `WARMUP_ENABLED=false` turns them off; `WARMUP_INTERVAL_SECONDS=0` warms once at start |
+| `OPENAI_APPS_CHALLENGE_TOKEN` | the current token | Domain verification token served for the OpenAI Apps directory |
 
 The slim catalog does not carry the search domains. When the catalog has no `domains`, MCP also reads `/api/ontology/domains?search_enabled=true` (once per catalog refresh, five minutes) and keeps each domain with its associated concepts. If that read fails, MCP keeps the last known domains, or none, and asks again in about 30 seconds.
 | `MCP_ONTOLOGY_MODEL_ENDPOINT` | empty (required) | Azure OpenAI / Foundry resource endpoint. Accepts a resource base URL, `/openai/v1` base, or full `/openai/v1/responses` URL; MCP normalizes it to the Responses endpoint |

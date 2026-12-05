@@ -279,3 +279,20 @@ def test_the_standalone_tools_pin_the_quick_link_too(monkeypatch):
     pinned = server.with_quick_link(items, direct("week_3", "presentation"))
     assert pinned[0]["url"] == LINK["url"] and pinned[1:] == items
     assert server.with_quick_link(items, direct("week_3")) == items
+
+
+def test_the_feelings_seat_takes_the_website_hit_before_the_wiki_hit():
+    feeling = "managing nervousness before a job interview"
+    resolution = {"query_plan": {"feeling_query": feeling}}
+    overview = wiki(1, for_queries=[feeling])                     # the wiki's keyword ranking lifted an overview
+    nerves = web(2, for_queries=[feeling])
+    results, _ = run([overview], [nerves, web(3)], resolution)
+    assert results[0]["slot"] == "feelings" and results[0]["url"] == nerves["url"]
+
+
+def test_the_feelings_seat_falls_back_to_the_wiki_when_the_website_has_no_hit():
+    feeling = "managing nervousness before a job interview"
+    resolution = {"query_plan": {"feeling_query": feeling}}
+    page = wiki(1, for_queries=[feeling])
+    results, _ = run([page], [web(2), web(3)], resolution)
+    assert results[0]["slot"] == "feelings" and results[0]["url"] == page["url"]
