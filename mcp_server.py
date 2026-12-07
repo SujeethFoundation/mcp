@@ -163,6 +163,7 @@ ADMIN_TOOLS = flag("MCP_ADMIN_TOOLS", "false")   # diagnostic and ontology tools
 STATELESS = flag("MCP_STATELESS", "true")        # no in-memory sessions, safe behind a load balancer
 REST_API = flag("MCP_REST_API", "true")          # also serve every tool as a plain HTTP resource under MCP_REST_PREFIX (rest_api.py)
 REST_PREFIX = str(setting("MCP_REST_PREFIX", "/api") or "/api")
+PUBLIC_URL = str(setting("MCP_PUBLIC_URL", "https://mcp.sujeeth.org") or "https://mcp.sujeeth.org")  # the "servers" entry in the OpenAPI document
 RATE_LIMIT_PER_IP = int(setting("MCP_RATE_LIMIT_PER_IP", "120"))     # requests per minute per client IP, 0 = off
 # Tool calls do blocking work (HTTP calls to the search apps), so they run on a pool of worker threads and the
 # event loop stays free to accept requests. Without this, one instance answers one tool call at a time.
@@ -3215,7 +3216,7 @@ def start_warmup():
 
 
 if REST_API:
-    register_rest_api(mcp, REST_PREFIX)  # after every tool, before streamable_http_app() below builds the routes
+    register_rest_api(mcp, REST_PREFIX, server_url=PUBLIC_URL)  # after every tool, before streamable_http_app() below builds the routes
 
 
 if __name__ == "__main__":
