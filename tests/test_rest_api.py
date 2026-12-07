@@ -116,10 +116,11 @@ def test_real_tool_result_round_trips_through_call_tool(client):
 def test_openapi_document_covers_every_tool(server, client):
     import asyncio
     doc = client.get("/api/openapi.json").json()
-    assert doc["openapi"].startswith("3.1")
+    assert doc["openapi"] == "3.0.0"
     for tool in asyncio.run(server.mcp.list_tools()):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
-        assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == tool.inputSchema
+        from rest_api import to_openapi_30
+        assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == to_openapi_30(tool.inputSchema)
         assert set(operations) == {"post"}  # the per-tool describe GET works but is not documented
 
 
@@ -212,8 +213,7 @@ def test_every_ref_resolves(client):
 def test_response_schemas_accept_what_the_tools_return(client):
     """A response shaped like the real ones (see assemble_results and get_documents) validates against the documented schema."""
     from jsonschema import Draft202012Validator
-    doc = client.get("/api/openapi.json").json()
-    schemas = doc["components"]["schemas"]
+    from rest_api import SCHEMAS as schemas  # the JSON Schema source; the served document rewrites nulls as `nullable`
 
     def check(name, sample):
         wrapper = {"$ref": f"#/components/schemas/{name}", "components": {"schemas": schemas}}
@@ -268,3 +268,21 @@ def test_openapi_test_connection_points_at_list_tools(client):
     operation = doc["paths"]["/api/tools"]["get"]
     assert operation["operationId"] == "listTools"
     assert not operation.get("parameters")  # Power Platform needs a GET that takes no parameters
+
+
+def test_document_has_no_openapi_31_constructs(client):
+    """OpenAPI 3.0 has no null type: optional values are `nullable`, not a "null" member of type or anyOf."""
+    text = client.get("/api/openapi.json").text
+    assert '"null"' not in text
+    doc = client.get("/api/openapi.json").json()
+    limit = doc["paths"]["/api/tools/search_sujeeth_foundation"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["limit"]
+    assert limit["type"] == "integer" and limit["nullable"] is True and "anyOf" not in limit
+
+
+def test_to_openapi_30():
+    from rest_api import to_openapi_30
+    assert to_openapi_30({"type": ["string", "null"]}) == {"type": "string", "nullable": True}
+    assert to_openapi_30({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "nullable": True, "default": None}
+    assert to_openapi_30({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {
+        "anyOf": [{"type": "integer"}, {"type": "string"}], "nullable": True}
+    assert to_openapi_30({"type": "string"}) == {"type": "string"}

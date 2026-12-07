@@ -8,7 +8,7 @@ tool added later (or an admin tool turned on with MCP_ADMIN_TOOLS) appears with 
     GET  /api/tools                 list the tools: name, title, description, annotations, input schema
     GET  /api/tools/{name}          describe one tool (a query string is refused: calls are POST only)
     POST /api/tools/{name}          call a tool; the JSON body is the tool's arguments
-    GET  /api/openapi.json          OpenAPI 3.1 document describing the routes above
+    GET  /api/openapi.json          OpenAPI 3.0 document describing the routes above
 
 Calls go through `FastMCP.call_tool`, the same path an MCP `tools/call` request takes, so tool threading, retries,
 caches and result shaping are shared. The rate limiter wraps the whole ASGI app, so these routes count against the
@@ -21,6 +21,7 @@ Status codes:  200 result | 400 body is not a JSON object | 404 unknown tool |
 """
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from typing import Any
@@ -226,9 +227,43 @@ SCHEMAS = {
 # OpenAPI
 # ------------------------------------------------------------
 
+def to_openapi_30(node: Any) -> Any:
+    """A copy of a JSON Schema fragment rewritten for OpenAPI 3.0, which has no `null` type.
+
+    JSON Schema (and so the tool input schemas FastMCP generates) writes an optional value as
+    {"anyOf": [{"type": "integer"}, {"type": "null"}]} or {"type": ["string", "null"]}. OpenAPI 3.0 writes the same
+    thing as {"type": "integer", "nullable": true}.
+    """
+    if isinstance(node, list):
+        return [to_openapi_30(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: to_openapi_30(value) for key, value in node.items()}
+    kind = out.get("type")
+    if isinstance(kind, list):
+        rest = [k for k in kind if k != "null"]
+        if len(rest) != len(kind):
+            out["nullable"] = True
+        out["type"] = rest[0] if len(rest) == 1 else rest
+        if len(rest) > 1:
+            del out["type"]
+            out["anyOf"] = [{"type": k} for k in rest] + out.get("anyOf", [])
+    for key in ("anyOf", "oneOf"):
+        options = out.get(key)
+        if isinstance(options, list) and any(o == {"type": "null"} for o in options):
+            options = [o for o in options if o != {"type": "null"}]
+            out["nullable"] = True
+            if len(options) == 1:
+                del out[key]
+                out.update({k: v for k, v in options[0].items() if k not in out})
+            else:
+                out[key] = options
+    return out
+
+
 def openapi_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
                      server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
-    """An OpenAPI 3.1 description of the REST routes: one POST per tool, each with a tag and a response schema. The
+    """An OpenAPI 3.0 description of the REST routes: one POST per tool, each with a tag and a response schema. The
     read-only GET-with-query-string form of a call works but is left out of the document: arrays and objects serialize
     awkwardly as query parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public address the routes are served from."""
     def ref(name: str) -> dict[str, Any]:
@@ -248,7 +283,7 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
     }
     for tool in tools:
         info = describe_tool(tool, prefix)
-        schema = tool.inputSchema or {"type": "object"}
+        schema = to_openapi_30(tool.inputSchema or {"type": "object"})
         tag, response_schema = TOOL_DOCS.get(tool.name, ("Tools", None))
         ok = {"200": json_response("The tool's result", ref(response_schema) if response_schema else {"type": "object"})}
         operations: dict[str, Any] = {
@@ -264,7 +299,7 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
         paths[f"{prefix}/tools/{tool.name}"] = operations
     used = {t for ops in paths.values() for op in ops.values() for t in op["tags"]}
     return {
-        "openapi": "3.1.0",
+        "openapi": "3.0.0",
         "info": {"title": f"{title} (REST)", "version": version,
                  "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
                  "contact": CONTACT},
@@ -273,7 +308,7 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
         "x-ms-capabilities": {"testConnection": {"operationId": "listTools"}},
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
-        "components": {"schemas": SCHEMAS},
+        "components": {"schemas": to_openapi_30(SCHEMAS)},
     }
 
 
