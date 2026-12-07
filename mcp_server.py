@@ -39,6 +39,7 @@ from plan_store import PlanStore  # noqa: E402
 # The Azure SDK logs every Table Storage call (about ten lines, at Error level in this host), and a plan-table miss is a normal 404.
 logging.getLogger("azure").setLevel(logging.WARNING)
 from rate_limit import RateLimitMiddleware, TrustedRanges  # noqa: E402
+from rest_api import register_rest_api  # noqa: E402
 
 
 # ------------------------------------------------------------
@@ -160,6 +161,8 @@ def flag(name, default):
 # Public-service settings.
 ADMIN_TOOLS = flag("MCP_ADMIN_TOOLS", "false")   # diagnostic and ontology tools stay hidden unless enabled
 STATELESS = flag("MCP_STATELESS", "true")        # no in-memory sessions, safe behind a load balancer
+REST_API = flag("MCP_REST_API", "true")          # also serve every tool as a plain HTTP resource under MCP_REST_PREFIX (rest_api.py)
+REST_PREFIX = str(setting("MCP_REST_PREFIX", "/api") or "/api")
 RATE_LIMIT_PER_IP = int(setting("MCP_RATE_LIMIT_PER_IP", "120"))     # requests per minute per client IP, 0 = off
 # Tool calls do blocking work (HTTP calls to the search apps), so they run on a pool of worker threads and the
 # event loop stays free to accept requests. Without this, one instance answers one tool call at a time.
@@ -3211,6 +3214,10 @@ def start_warmup():
     return True
 
 
+if REST_API:
+    register_rest_api(mcp, REST_PREFIX)  # after every tool, before streamable_http_app() below builds the routes
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -3222,6 +3229,8 @@ if __name__ == "__main__":
           f"rate limits per minute: per-IP {RATE_LIMIT_PER_IP}, trusted per-IP {RATE_LIMIT_TRUSTED_PER_IP}, "
           f"global {RATE_LIMIT_GLOBAL} | trusted key: {'on' if TRUSTED_KEY else 'off'} | tool threads: {TOOL_THREADS}")
     print(f"MCP endpoint: http://{MCP_HOST}:{MCP_PORT}/mcp")
+    if REST_API:
+        print(f"REST endpoint: http://{MCP_HOST}:{MCP_PORT}{REST_PREFIX}/tools (OpenAPI at {REST_PREFIX}/openapi.json)")
 
     if start_warmup():
         print(f"Warm-up: {len(WARMUP_QUERIES)} questions, first run in {WARMUP_DELAY_SECONDS}s, "
