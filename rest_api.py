@@ -269,6 +269,8 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
                  "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
                  "contact": CONTACT},
         "servers": [{"url": server_url.rstrip("/")}],
+        # Power Platform's "Test connection" calls this operation: a GET with no parameters.
+        "x-ms-capabilities": {"testConnection": {"operationId": "listTools"}},
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
         "components": {"schemas": SCHEMAS},

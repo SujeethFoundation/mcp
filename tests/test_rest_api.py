@@ -260,3 +260,11 @@ def test_calls_are_post_only(server, client, monkeypatch):
     response = client.get("/api/tools/search_wiki", params={"query": "x"})
     assert response.status_code == 405 and response.headers["allow"] == "POST"
     assert seen == []  # nothing was called
+
+
+def test_openapi_test_connection_points_at_list_tools(client):
+    doc = client.get("/api/openapi.json").json()
+    assert doc["x-ms-capabilities"] == {"testConnection": {"operationId": "listTools"}}
+    operation = doc["paths"]["/api/tools"]["get"]
+    assert operation["operationId"] == "listTools"
+    assert not operation.get("parameters")  # Power Platform needs a GET that takes no parameters
