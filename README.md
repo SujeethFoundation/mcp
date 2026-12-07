@@ -84,6 +84,25 @@ All search tools return excerpts. They do not fetch page text automatically. The
 - Full text from third-party sites. `get_documents` returns only a short excerpt for them, with a note to link to the source.
 - Function keys, internal URLs, or backend error details. Errors return only an HTTP status or a general message.
 
+## REST API
+
+Every tool is also a plain HTTP resource, for callers that do not speak MCP (scripts, no-code platforms, a browser). `rest_api.py` builds the routes from whatever tools are registered, so a new tool needs no REST code. Calls run through the same `FastMCP.call_tool` path as `/mcp`, behind the same rate limits.
+
+| Request | Does |
+|---|---|
+| `GET /api/tools` | Lists tools: name, title, description, annotations, `input_schema` |
+| `GET /api/tools/{name}` | Describes one tool |
+| `POST /api/tools/{name}` | Calls it. The JSON body is the tool's arguments |
+| `GET /api/tools/{name}?query=...` | Calls a tool whose `readOnlyHint` is true (all of them today). Types come from the schema: `?limit=5`, arrays as repeated parameters (`?urls=a&urls=b`), objects as JSON (`?retrieval_context={"feeling":"nervous"}`) |
+| `GET /api/openapi.json` | OpenAPI 3.1 description of the above |
+
+```
+curl "https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation?query=what+is+a+career+circle"
+curl -X POST https://mcp.sujeeth.org/api/tools/get_documents -H "content-type: application/json" -d '{"urls":["https://sujeeth.org/..."]}'
+```
+
+Status codes: `200` result, `400` body or query value is malformed, `404` unknown tool, `405` GET on a tool that is not read-only, `422` arguments fail the tool's input schema (the response names each field), `500` the tool raised. A tool's own error answer (an empty query, an unreachable backend) is still `200` with `{"error": ...}`, the same text an MCP client receives. `MCP_ADMIN_TOOLS=true` adds the admin tools here too. Set `MCP_REST_API=false` to serve MCP only, or `MCP_REST_PREFIX` to move the routes.
+
 ## Run locally (Windows PowerShell)
 
 Requirements: Python 3.10 or newer.
