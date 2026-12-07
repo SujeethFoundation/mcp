@@ -60,27 +60,7 @@ def test_post_body_becomes_tool_arguments(server, client, monkeypatch):
     assert seen == [("search_sujeeth_foundation", {"query": "week 3", "limit": 4, "more_queries": ["slides"]})]
 
 
-def test_get_query_string_is_typed_by_the_schema(server, client, monkeypatch):
-    seen = _fake_tool(server, monkeypatch, {"ok": True})
-    response = client.get("/api/tools/search_sujeeth_foundation",
-                          params=[("query", "week 3"), ("limit", "4"), ("more_queries", "a"), ("more_queries", "b"),
-                                  ("retrieval_context", '{"feeling": "nervous"}')])
-    assert response.status_code == 200
-    assert seen[0][1] == {"query": "week 3", "limit": 4, "more_queries": ["a", "b"],
-                          "retrieval_context": {"feeling": "nervous"}}
 
-
-def test_get_repeated_parameter_for_an_array_tool(server, client, monkeypatch):
-    seen = _fake_tool(server, monkeypatch, {"ok": True})
-    client.get("/api/tools/get_documents", params=[("urls", "https://sujeeth.org/a"), ("urls", "https://sujeeth.org/b"),
-                                                   ("max_chars", "500")])
-    assert seen[0][1] == {"urls": ["https://sujeeth.org/a", "https://sujeeth.org/b"], "max_chars": 500}
-
-
-def test_bad_query_value_is_400(client):
-    response = client.get("/api/tools/search_wiki", params={"query": "x", "limit": "many"})
-    assert response.status_code == 400
-    assert "limit" in response.json()["detail"]
 
 
 def test_bad_json_body_is_400(client):
@@ -131,17 +111,6 @@ def test_real_tool_result_round_trips_through_call_tool(client):
     assert response.status_code == 200
     assert response.json() == {"error": "Please provide a query."}
 
-
-def test_get_on_a_tool_that_is_not_read_only_is_405(server, client, monkeypatch):
-    tools = {t.name: t for t in __import__("asyncio").run(server.mcp.list_tools())}
-    tools["search_wiki"].annotations.readOnlyHint = False
-
-    async def list_tools():
-        return list(tools.values())
-
-    monkeypatch.setattr(server.mcp, "list_tools", list_tools)
-    response = client.get("/api/tools/search_wiki", params={"query": "x"})
-    assert response.status_code == 405 and response.headers["allow"] == "POST"
 
 
 def test_openapi_document_covers_every_tool(server, client):
@@ -284,3 +253,10 @@ def test_openapi_documents_only_list_and_post(client):
 def test_openapi_contact(client):
     assert client.get("/api/openapi.json").json()["info"]["contact"] == {
         "name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}
+
+
+def test_calls_are_post_only(server, client, monkeypatch):
+    seen = _fake_tool(server, monkeypatch, {"ok": True})
+    response = client.get("/api/tools/search_wiki", params={"query": "x"})
+    assert response.status_code == 405 and response.headers["allow"] == "POST"
+    assert seen == []  # nothing was called

@@ -93,15 +93,14 @@ Every tool is also a plain HTTP resource, for callers that do not speak MCP (scr
 | `GET /api/tools` | Lists tools: name, title, description, annotations, `input_schema` |
 | `GET /api/tools/{name}` | Describes one tool |
 | `POST /api/tools/{name}` | Calls it. The JSON body is the tool's arguments |
-| `GET /api/tools/{name}?query=...` | Calls a tool whose `readOnlyHint` is true (all of them today). Types come from the schema: `?limit=5`, arrays as repeated parameters (`?urls=a&urls=b`), objects as JSON (`?retrieval_context={"feeling":"nervous"}`) |
-| `GET /api/openapi.json` | OpenAPI 3.1 description of the list and POST routes (the GET-with-query form works but is left out of it), with contact details, a `servers` entry (`MCP_PUBLIC_URL`, default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
+| `GET /api/openapi.json` | OpenAPI 3.1 description of the above, with contact details, a `servers` entry (`MCP_PUBLIC_URL`, default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
 
 ```
-curl "https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation?query=what+is+a+career+circle"
+curl -X POST https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation -H "content-type: application/json" -d '{"query":"what is a career circle"}'
 curl -X POST https://mcp.sujeeth.org/api/tools/get_documents -H "content-type: application/json" -d '{"urls":["https://sujeeth.org/..."]}'
 ```
 
-Status codes: `200` result, `400` body or query value is malformed, `404` unknown tool, `405` GET on a tool that is not read-only, `422` arguments fail the tool's input schema (the response names each field), `500` the tool raised. A tool's own error answer (an empty query, an unreachable backend) is still `200` with `{"error": ...}`, the same text an MCP client receives. `MCP_ADMIN_TOOLS=true` adds the admin tools here too. Set `MCP_REST_API=false` to serve MCP only, or `MCP_REST_PREFIX` to move the routes.
+Status codes: `200` result, `400` body is malformed, `404` unknown tool, `405` GET with a query string (calls are POST only), `422` arguments fail the tool's input schema (the response names each field), `500` the tool raised. A tool's own error answer (an empty query, an unreachable backend) is still `200` with `{"error": ...}`, the same text an MCP client receives. `MCP_ADMIN_TOOLS=true` adds the admin tools here too. Set `MCP_REST_API=false` to serve MCP only, or `MCP_REST_PREFIX` to move the routes.
 
 ## Run locally (Windows PowerShell)
 

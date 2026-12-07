@@ -6,17 +6,16 @@ routes, the request schemas and the OpenAPI document are all built from whatever
 tool added later (or an admin tool turned on with MCP_ADMIN_TOOLS) appears with no change to this file.
 
     GET  /api/tools                 list the tools: name, title, description, annotations, input schema
-    GET  /api/tools/{name}          describe one tool
+    GET  /api/tools/{name}          describe one tool (a query string is refused: calls are POST only)
     POST /api/tools/{name}          call a tool; the JSON body is the tool's arguments
-    GET  /api/tools/{name}?k=v      call a tool whose readOnlyHint is true; query parameters are the arguments
     GET  /api/openapi.json          OpenAPI 3.1 document describing the routes above
 
 Calls go through `FastMCP.call_tool`, the same path an MCP `tools/call` request takes, so tool threading, retries,
 caches and result shaping are shared. The rate limiter wraps the whole ASGI app, so these routes count against the
 same per-address and global limits as /mcp.
 
-Status codes:  200 result | 400 body is not a JSON object / bad query value | 404 unknown tool |
-               405 GET on a tool that is not read-only | 422 arguments fail the tool's input schema |
+Status codes:  200 result | 400 body is not a JSON object | 404 unknown tool |
+               405 GET with a query string | 422 arguments fail the tool's input schema |
                500 the tool raised.  A tool that returns {"error": ...} (for example an empty query) is still 200: that
                is the tool's answer, and it is the same text an MCP client receives.
 """
@@ -64,82 +63,6 @@ def describe_tool(tool: Any, prefix: str = DEFAULT_PREFIX) -> dict[str, Any]:
         "input_schema": tool.inputSchema,
         "url": f"{prefix}/tools/{tool.name}",
     }
-
-
-# ------------------------------------------------------------
-# Query-string arguments (GET)
-# ------------------------------------------------------------
-
-def _types(schema: dict[str, Any]) -> list[str]:
-    """The JSON types a property accepts, looking through anyOf (Optional[...] becomes anyOf with null)."""
-    found: list[str] = []
-    if "type" in schema:
-        found += schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
-    for option in schema.get("anyOf", []) + schema.get("oneOf", []):
-        found += _types(option)
-    return found
-
-
-def _item_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    if "items" in schema:
-        return schema["items"]
-    for option in schema.get("anyOf", []) + schema.get("oneOf", []):
-        if "items" in option:
-            return option["items"]
-    return {}
-
-
-def _scalar(text: str, types: list[str], name: str) -> Any:
-    """Convert one query-string value to the type its schema asks for."""
-    if "string" in types or not types:
-        return text
-    if "integer" in types:
-        try:
-            return int(text)
-        except ValueError:
-            pass
-    if "number" in types:
-        try:
-            return float(text)
-        except ValueError:
-            pass
-    if "boolean" in types:
-        if text.lower() in ("true", "1", "yes"):
-            return True
-        if text.lower() in ("false", "0", "no"):
-            return False
-    if "null" in types and text.lower() in ("", "null"):
-        return None
-    raise ValueError(f"query parameter {name!r} must be {' or '.join(t for t in types if t != 'null')}, got {text!r}")
-
-
-def arguments_from_query(request: Request, schema: dict[str, Any]) -> dict[str, Any]:
-    """Build tool arguments from the query string, using the tool's input schema to pick each value's type.
-
-    Strings, numbers and booleans are written as is (?query=week+3&limit=5). An array is a repeated parameter
-    (?urls=a&urls=b). An object is a JSON-encoded value (?retrieval_context={"feeling":"nervous"}).
-    A parameter the schema does not list is passed through as a string, so the schema check reports it.
-    """
-    properties = schema.get("properties", {})
-    arguments: dict[str, Any] = {}
-    for name in dict.fromkeys(request.query_params.keys()):
-        values = request.query_params.getlist(name)
-        prop = properties.get(name)
-        if prop is None:
-            arguments[name] = values[-1]
-            continue
-        types = _types(prop)
-        if "array" in types:
-            item_types = _types(_item_schema(prop))
-            arguments[name] = [_scalar(v, item_types, name) for v in values]
-        elif "object" in types:
-            try:
-                arguments[name] = json.loads(values[-1])
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"query parameter {name!r} must be JSON: {exc.msg}") from exc
-        else:
-            arguments[name] = _scalar(values[-1], types, name)
-    return arguments
 
 
 # ------------------------------------------------------------
@@ -386,25 +309,20 @@ def register_rest_api(mcp: Any, prefix: str = DEFAULT_PREFIX, version: str = "1.
         schema = tool.inputSchema or {"type": "object"}
 
         if request.method == "GET":
-            if not request.query_params:
-                return JSONResponse(info, headers=NO_STORE)  # a bare GET describes the tool
-            if not info["read_only"]:
-                return _problem(405, "this tool is not read-only, so it is called with POST", name, headers={"Allow": "POST"})
-            try:
-                arguments = arguments_from_query(request, schema)
-            except ValueError as exc:
-                return _problem(400, "bad query parameter", str(exc))
+            if request.query_params:  # calls are POST only; a query string is not read as arguments
+                return _problem(405, "tools are called with POST and a JSON body", name, headers={"Allow": "POST"})
+            return JSONResponse(info, headers=NO_STORE)  # a bare GET describes the tool
+
+        raw = await request.body()
+        if not raw.strip():
+            arguments = {}
         else:
-            raw = await request.body()
-            if not raw.strip():
-                arguments = {}
-            else:
-                try:
-                    arguments = json.loads(raw)
-                except json.JSONDecodeError as exc:
-                    return _problem(400, "body is not valid JSON", exc.msg)
-                if not isinstance(arguments, dict):
-                    return _problem(400, "body must be a JSON object of the tool's arguments")
+            try:
+                arguments = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                return _problem(400, "body is not valid JSON", exc.msg)
+            if not isinstance(arguments, dict):
+                return _problem(400, "body must be a JSON object of the tool's arguments")
 
         problems = sorted(Draft202012Validator(schema).iter_errors(arguments), key=lambda e: list(e.path))
         if problems:
