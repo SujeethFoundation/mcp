@@ -245,12 +245,14 @@ def test_openapi_is_a_valid_openapi_document(client):
     validator.validate(client.get("/api/openapi.json").json())
 
 
-def test_openapi_documents_list_and_post(client):
+def test_openapi_documents_only_the_post_actions(client):
     doc = client.get("/api/openapi.json").json()
-    assert set(doc["paths"]["/api/tools"]) == {"get"}
+    assert "/api/tools" not in doc["paths"]
+    assert {"/api/tools/search_sujeeth_foundation", "/api/tools/search_website", "/api/tools/search_wiki", "/api/tools/get_documents"} <= set(doc["paths"])
     for path, operations in doc["paths"].items():
-        if path != "/api/tools":
-            assert set(operations) == {"post"}, path
+        assert set(operations) == {"post"}, path
+    assert "ToolList" not in doc["definitions"] and "ToolDescriptor" not in doc["definitions"]
+    assert "Catalog" not in {t["name"] for t in doc["tags"]}
 
 
 def test_openapi_contact(client):
@@ -265,12 +267,10 @@ def test_calls_are_post_only(server, client, monkeypatch):
     assert seen == []  # nothing was called
 
 
-def test_openapi_test_connection_points_at_list_tools(client):
-    doc = client.get("/api/openapi.json").json()
-    assert doc["x-ms-capabilities"] == {"testConnection": {"operationId": "listTools"}}
-    operation = doc["paths"]["/api/tools"]["get"]
-    assert operation["operationId"] == "listTools"
-    assert not operation.get("parameters")  # Power Platform needs a GET that takes no parameters
+def test_no_test_connection_capability_without_a_list_operation(client):
+    # x-ms-capabilities.testConnection must name a GET operation; the list route is not documented, so there is none.
+    assert "x-ms-capabilities" not in client.get("/api/openapi.json").json()
+
 
 
 def test_document_has_no_null_types_or_anyof(client):

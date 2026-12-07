@@ -115,7 +115,6 @@ TAGS = [
     {"name": "Search", "description": "Career Compass search operations"},
     {"name": "Documents", "description": "Document retrieval operations"},
     {"name": "Tools", "description": "Other tools registered on the server (diagnostic and ontology tools when MCP_ADMIN_TOOLS is on)"},
-    {"name": "Catalog", "description": "Describe the tools and this API"},
 ]
 
 TOOL_DOCS = {
@@ -212,20 +211,6 @@ SCHEMAS = {
         },
         "additionalProperties": True,
     },
-    "ToolDescriptor": {
-        "type": "object", "required": ["name", "input_schema", "url"],
-        "properties": {
-            "name": _STR, "title": _STR, "description": _STR,
-            "annotations": {"type": "object", "additionalProperties": True},
-            "read_only": {"type": "boolean"},
-            "input_schema": {"type": "object", "additionalProperties": True, "description": "JSON Schema of the tool's arguments"},
-            "url": _STR,
-        },
-    },
-    "ToolList": {
-        "type": "object", "required": ["tools"],
-        "properties": {"tools": {"type": "array", "items": {"$ref": "#/components/schemas/ToolDescriptor"}}},
-    },
 }
 
 
@@ -276,8 +261,8 @@ def _definitions_refs(node: Any) -> Any:
 def swagger_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
                      server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
     """A Swagger 2.0 (OpenAPI 2.0) description of the REST routes, the format Power Platform custom connectors import:
-    one POST per tool, each with a tag and a response schema, plus the tool list. The per-tool describe GET works but is
-    left out to keep the connector small. Calls are POST only: arrays and objects serialize awkwardly as query
+    one POST per tool, each with a tag and a response schema. GET /api/tools and GET /api/tools/{name} work but are left out
+    to keep the connector small (and with no list operation there is no test-connection capability). Calls are POST only: arrays and objects serialize awkwardly as query
     parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public
     address the routes are served from; it becomes host, basePath and schemes."""
     def ref(name: str) -> dict[str, Any]:
@@ -291,10 +276,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         "422": response("Arguments do not match the tool's input schema", ref("Error")),
         "500": response("The tool raised an error", ref("Error")),
     }
-    paths: dict[str, Any] = {
-        f"{prefix}/tools": {"get": {"operationId": "listTools", "summary": "List the tools", "tags": ["Catalog"],
-                                    "responses": {"200": response("Tool descriptors", ref("ToolList"))}}},
-    }
+    paths: dict[str, Any] = {}
     for tool in tools:
         info = describe_tool(tool, prefix)
         schema = to_swagger_20(tool.inputSchema or {"type": "object"})
@@ -321,8 +303,6 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         "schemes": [parsed.scheme or "https"],
         "consumes": ["application/json"],
         "produces": ["application/json"],
-        # Power Platform's "Test connection" calls this operation: a GET with no parameters.
-        "x-ms-capabilities": {"testConnection": {"operationId": "listTools"}},
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
         "definitions": to_swagger_20(_definitions_refs(SCHEMAS)),
