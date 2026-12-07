@@ -93,7 +93,7 @@ Every tool is also a plain HTTP resource, for callers that do not speak MCP (scr
 | `GET /api/tools` | Lists tools: name, title, description, annotations, `input_schema` |
 | `GET /api/tools/{name}` | Describes one tool |
 | `POST /api/tools/{name}` | Calls it. The JSON body is the tool's arguments |
-| `GET /api/openapi.json` | OpenAPI 3.1 description of the above, with contact details, a `servers` entry (`MCP_PUBLIC_URL`, default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
+| `GET /api/openapi.json` | OpenAPI 3.0 description of the above, with contact details, a `servers` entry (`MCP_PUBLIC_URL`, default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
 
 ```
 curl -X POST https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation -H "content-type: application/json" -d '{"query":"what is a career circle"}'
