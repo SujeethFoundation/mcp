@@ -120,7 +120,7 @@ def test_openapi_document_covers_every_tool(server, client):
     for tool in asyncio.run(server.mcp.list_tools()):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
         assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == tool.inputSchema
-        assert set(operations) == {"post"}  # the GET form works but is not documented (connector tooling prefers POST)
+        assert set(operations) == {"get", "post"}  # post calls the tool, get describes it
 
 
 def test_responses_are_not_cached(client):
@@ -242,12 +242,14 @@ def test_openapi_is_a_valid_openapi_document(client):
     validator.validate(client.get("/api/openapi.json").json())
 
 
-def test_openapi_documents_only_list_and_post(client):
+def test_openapi_documents_list_describe_and_call(client):
     doc = client.get("/api/openapi.json").json()
     assert set(doc["paths"]["/api/tools"]) == {"get"}
-    for path, operations in doc["paths"].items():
-        if path != "/api/tools":
-            assert set(operations) == {"post"}, path
+    for name in ("search_sujeeth_foundation", "search_website", "search_wiki", "get_documents"):
+        operations = doc["paths"][f"/api/tools/{name}"]
+        assert set(operations) == {"get", "post"}
+        assert operations["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ToolDescriptor"}
+        assert "parameters" not in operations["get"]  # describing takes no arguments; calls are POST
 
 
 def test_openapi_contact(client):

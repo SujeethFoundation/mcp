@@ -261,6 +261,13 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
                 "responses": {**ok, "400": json_response("Body is not a JSON object", ref("Error")), **errors},
             },
         }
+        operations["get"] = {
+            "operationId": f"describe_{tool.name}",
+            "summary": f"Describe {info['title']}",
+            "description": "Returns the tool's name, description, annotations and input schema. Does not call the tool.",
+            "tags": [tag],
+            "responses": {"200": json_response("The tool's descriptor", ref("ToolDescriptor")), "404": errors["404"]},
+        }
         paths[f"{prefix}/tools/{tool.name}"] = operations
     used = {t for ops in paths.values() for op in ops.values() for t in op["tags"]}
     return {
