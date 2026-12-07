@@ -60,27 +60,7 @@ def test_post_body_becomes_tool_arguments(server, client, monkeypatch):
     assert seen == [("search_sujeeth_foundation", {"query": "week 3", "limit": 4, "more_queries": ["slides"]})]
 
 
-def test_get_query_string_is_typed_by_the_schema(server, client, monkeypatch):
-    seen = _fake_tool(server, monkeypatch, {"ok": True})
-    response = client.get("/api/tools/search_sujeeth_foundation",
-                          params=[("query", "week 3"), ("limit", "4"), ("more_queries", "a"), ("more_queries", "b"),
-                                  ("retrieval_context", '{"feeling": "nervous"}')])
-    assert response.status_code == 200
-    assert seen[0][1] == {"query": "week 3", "limit": 4, "more_queries": ["a", "b"],
-                          "retrieval_context": {"feeling": "nervous"}}
 
-
-def test_get_repeated_parameter_for_an_array_tool(server, client, monkeypatch):
-    seen = _fake_tool(server, monkeypatch, {"ok": True})
-    client.get("/api/tools/get_documents", params=[("urls", "https://sujeeth.org/a"), ("urls", "https://sujeeth.org/b"),
-                                                   ("max_chars", "500")])
-    assert seen[0][1] == {"urls": ["https://sujeeth.org/a", "https://sujeeth.org/b"], "max_chars": 500}
-
-
-def test_bad_query_value_is_400(client):
-    response = client.get("/api/tools/search_wiki", params={"query": "x", "limit": "many"})
-    assert response.status_code == 400
-    assert "limit" in response.json()["detail"]
 
 
 def test_bad_json_body_is_400(client):
@@ -132,17 +112,6 @@ def test_real_tool_result_round_trips_through_call_tool(client):
     assert response.json() == {"error": "Please provide a query."}
 
 
-def test_get_on_a_tool_that_is_not_read_only_is_405(server, client, monkeypatch):
-    tools = {t.name: t for t in __import__("asyncio").run(server.mcp.list_tools())}
-    tools["search_wiki"].annotations.readOnlyHint = False
-
-    async def list_tools():
-        return list(tools.values())
-
-    monkeypatch.setattr(server.mcp, "list_tools", list_tools)
-    response = client.get("/api/tools/search_wiki", params={"query": "x"})
-    assert response.status_code == 405 and response.headers["allow"] == "POST"
-
 
 def test_openapi_document_covers_every_tool(server, client):
     import asyncio
@@ -151,9 +120,7 @@ def test_openapi_document_covers_every_tool(server, client):
     for tool in asyncio.run(server.mcp.list_tools()):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
         assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == tool.inputSchema
-        assert "get" in operations  # every tool here is read-only
-    get = doc["paths"]["/api/tools/search_sujeeth_foundation"]["get"]
-    assert {p["name"] for p in get["parameters"]} == {"query", "limit", "more_queries", "retrieval_context"}
+        assert set(operations) == {"post"}  # the per-tool describe GET works but is not documented
 
 
 def test_responses_are_not_cached(client):
@@ -217,10 +184,8 @@ def test_openapi_tags(client):
     assert tags["Search"] == "Career Compass search operations"
     assert tags["Documents"] == "Document retrieval operations"
     for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
-        for method in ("get", "post"):
-            assert doc["paths"][f"/api/tools/{name}"][method]["tags"] == ["Search"]
-    for method in ("get", "post"):
-        assert doc["paths"]["/api/tools/get_documents"][method]["tags"] == ["Documents"]
+        assert doc["paths"][f"/api/tools/{name}"]["post"]["tags"] == ["Search"]
+    assert doc["paths"]["/api/tools/get_documents"]["post"]["tags"] == ["Documents"]
     # Admin tools (MCP_ADMIN_TOOLS is on in these tests) are still documented, under the generic tag.
     assert doc["paths"]["/api/tools/check_services"]["post"]["tags"] == ["Tools"]
     assert {t for ops in doc["paths"].values() for op in ops.values() for t in op["tags"]} <= set(tags)
@@ -228,10 +193,9 @@ def test_openapi_tags(client):
 
 def test_openapi_responses_use_concrete_schemas(client):
     doc = client.get("/api/openapi.json").json()
-    ok = lambda name, method="post": doc["paths"][f"/api/tools/{name}"][method]["responses"]["200"]["content"]["application/json"]["schema"]
+    ok = lambda name: doc["paths"][f"/api/tools/{name}"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
     for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
         assert ok(name) == {"$ref": "#/components/schemas/SearchResponse"}
-        assert ok(name, "get") == {"$ref": "#/components/schemas/SearchResponse"}
     assert ok("get_documents") == {"$ref": "#/components/schemas/DocumentsResponse"}
     result = doc["components"]["schemas"]["SearchResult"]
     assert {"title", "url", "snippet", "source"} <= set(result["properties"])
@@ -276,3 +240,23 @@ def test_response_schemas_accept_what_the_tools_return(client):
 def test_openapi_is_a_valid_openapi_document(client):
     validator = pytest.importorskip("openapi_spec_validator")
     validator.validate(client.get("/api/openapi.json").json())
+
+
+def test_openapi_documents_list_and_post(client):
+    doc = client.get("/api/openapi.json").json()
+    assert set(doc["paths"]["/api/tools"]) == {"get"}
+    for path, operations in doc["paths"].items():
+        if path != "/api/tools":
+            assert set(operations) == {"post"}, path
+
+
+def test_openapi_contact(client):
+    assert client.get("/api/openapi.json").json()["info"]["contact"] == {
+        "name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}
+
+
+def test_calls_are_post_only(server, client, monkeypatch):
+    seen = _fake_tool(server, monkeypatch, {"ok": True})
+    response = client.get("/api/tools/search_wiki", params={"query": "x"})
+    assert response.status_code == 405 and response.headers["allow"] == "POST"
+    assert seen == []  # nothing was called
