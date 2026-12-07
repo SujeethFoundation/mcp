@@ -34,6 +34,11 @@ from starlette.responses import JSONResponse
 
 DEFAULT_PREFIX = "/api"
 DEFAULT_SERVER_URL = "https://mcp.sujeeth.org"
+# Microsoft's connector rules: the title is at most 30 characters and cannot contain "API" or "Connector"; the description
+# is 30 to 500 characters and cannot name a Power Platform product. The title is the service name only.
+CONNECTOR_TITLE = "Career Compass"
+CONNECTOR_DESCRIPTION = ("Search the Sujeeth Foundation's website and wiki for career guidance and Career Circles mentorship "
+                         "information, and read the full text of the pages found.")
 CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -309,8 +314,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
     parsed = urlparse(server_url)
     return {
         "swagger": "2.0",
-        "info": {"title": f"{title} (REST)", "version": version,
-                 "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
+        "info": {"title": CONNECTOR_TITLE, "version": version, "description": CONNECTOR_DESCRIPTION,
                  "contact": CONTACT},
         "host": parsed.netloc,
         "basePath": parsed.path.rstrip("/") or "/",

@@ -289,3 +289,12 @@ def test_to_swagger_20():
     assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "x-nullable": True}
     assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {"x-nullable": True}
     assert to_swagger_20({"type": "string"}) == {"type": "string"}
+
+
+def test_connector_title_and_description_meet_microsoft_rules(client):
+    info = client.get("/api/openapi.json").json()["info"]
+    assert info["title"] == "Career Compass"
+    assert len(info["title"]) <= 30
+    for word in ("api", "connector", "power apps", "copilot studio", "power automate"):
+        assert word not in info["title"].lower() and word not in info["description"].lower()
+    assert 30 <= len(info["description"]) <= 500
