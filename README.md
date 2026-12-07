@@ -93,7 +93,7 @@ Every tool is also a plain HTTP resource, for callers that do not speak MCP (scr
 | `GET /api/tools` | Lists tools: name, title, description, annotations, `input_schema` |
 | `GET /api/tools/{name}` | Describes one tool |
 | `POST /api/tools/{name}` | Calls it. The JSON body is the tool's arguments |
-| `GET /api/openapi.json` | Swagger 2.0 (OpenAPI 2.0) description of the above, the format Power Platform custom connectors import, with contact details, `host`/`basePath`/`schemes` from `MCP_PUBLIC_URL` (default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
+| `GET /api/openapi.json` | Swagger 2.0 (OpenAPI 2.0) description of the above, the format Power Platform custom connectors import, with contact details, the four POST actions only (the GET routes above are not in it, and so there is no Test connection), `host`/`basePath`/`schemes` from `MCP_PUBLIC_URL` (default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
 
 ```
 curl -X POST https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation -H "content-type: application/json" -d '{"query":"what is a career circle"}'

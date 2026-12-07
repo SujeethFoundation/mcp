@@ -34,6 +34,11 @@ from starlette.responses import JSONResponse
 
 DEFAULT_PREFIX = "/api"
 DEFAULT_SERVER_URL = "https://mcp.sujeeth.org"
+# Microsoft's connector rules: the title is at most 30 characters and cannot contain "API" or "Connector"; the description
+# is 30 to 500 characters and cannot name a Power Platform product. The title is the service name only.
+CONNECTOR_TITLE = "Career Compass"
+CONNECTOR_DESCRIPTION = ("Search the Sujeeth Foundation's website and wiki for career guidance and Career Circles mentorship "
+                         "information, and read the full text of the pages found.")
 CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -110,7 +115,6 @@ TAGS = [
     {"name": "Search", "description": "Career Compass search operations"},
     {"name": "Documents", "description": "Document retrieval operations"},
     {"name": "Tools", "description": "Other tools registered on the server (diagnostic and ontology tools when MCP_ADMIN_TOOLS is on)"},
-    {"name": "Catalog", "description": "Describe the tools and this API"},
 ]
 
 TOOL_DOCS = {
@@ -207,20 +211,6 @@ SCHEMAS = {
         },
         "additionalProperties": True,
     },
-    "ToolDescriptor": {
-        "type": "object", "required": ["name", "input_schema", "url"],
-        "properties": {
-            "name": _STR, "title": _STR, "description": _STR,
-            "annotations": {"type": "object", "additionalProperties": True},
-            "read_only": {"type": "boolean"},
-            "input_schema": {"type": "object", "additionalProperties": True, "description": "JSON Schema of the tool's arguments"},
-            "url": _STR,
-        },
-    },
-    "ToolList": {
-        "type": "object", "required": ["tools"],
-        "properties": {"tools": {"type": "array", "items": {"$ref": "#/components/schemas/ToolDescriptor"}}},
-    },
 }
 
 
@@ -271,8 +261,8 @@ def _definitions_refs(node: Any) -> Any:
 def swagger_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
                      server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
     """A Swagger 2.0 (OpenAPI 2.0) description of the REST routes, the format Power Platform custom connectors import:
-    one POST per tool, each with a tag and a response schema, plus the tool list. The per-tool describe GET works but is
-    left out to keep the connector small. Calls are POST only: arrays and objects serialize awkwardly as query
+    one POST per tool, each with a tag and a response schema. GET /api/tools and GET /api/tools/{name} work but are left out
+    to keep the connector small (and with no list operation there is no test-connection capability). Calls are POST only: arrays and objects serialize awkwardly as query
     parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public
     address the routes are served from; it becomes host, basePath and schemes."""
     def ref(name: str) -> dict[str, Any]:
@@ -286,10 +276,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         "422": response("Arguments do not match the tool's input schema", ref("Error")),
         "500": response("The tool raised an error", ref("Error")),
     }
-    paths: dict[str, Any] = {
-        f"{prefix}/tools": {"get": {"operationId": "listTools", "summary": "List the tools", "tags": ["Catalog"],
-                                    "responses": {"200": response("Tool descriptors", ref("ToolList"))}}},
-    }
+    paths: dict[str, Any] = {}
     for tool in tools:
         info = describe_tool(tool, prefix)
         schema = to_swagger_20(tool.inputSchema or {"type": "object"})
@@ -309,16 +296,13 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
     parsed = urlparse(server_url)
     return {
         "swagger": "2.0",
-        "info": {"title": f"{title} (REST)", "version": version,
-                 "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
+        "info": {"title": CONNECTOR_TITLE, "version": version, "description": CONNECTOR_DESCRIPTION,
                  "contact": CONTACT},
         "host": parsed.netloc,
         "basePath": parsed.path.rstrip("/") or "/",
         "schemes": [parsed.scheme or "https"],
         "consumes": ["application/json"],
         "produces": ["application/json"],
-        # Power Platform's "Test connection" calls this operation: a GET with no parameters.
-        "x-ms-capabilities": {"testConnection": {"operationId": "listTools"}},
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
         "definitions": to_swagger_20(_definitions_refs(SCHEMAS)),
