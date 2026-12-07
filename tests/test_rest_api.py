@@ -116,11 +116,12 @@ def test_real_tool_result_round_trips_through_call_tool(client):
 def test_openapi_document_covers_every_tool(server, client):
     import asyncio
     doc = client.get("/api/openapi.json").json()
-    assert doc["openapi"] == "3.0.0"
+    assert doc["swagger"] == "2.0" and "openapi" not in doc
     for tool in asyncio.run(server.mcp.list_tools()):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
-        from rest_api import to_openapi_30
-        assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == to_openapi_30(tool.inputSchema)
+        from rest_api import to_swagger_20
+        (body,) = operations["post"]["parameters"]
+        assert body["in"] == "body" and body["schema"] == to_swagger_20(tool.inputSchema)
         assert set(operations) == {"post"}  # the per-tool describe GET works but is not documented
 
 
@@ -167,8 +168,10 @@ def _refs(node):
             yield from _refs(value)
 
 
-def test_openapi_has_servers(client):
-    assert client.get("/api/openapi.json").json()["servers"] == [{"url": "https://mcp.sujeeth.org"}]
+def test_openapi_has_host(client):
+    doc = client.get("/api/openapi.json").json()
+    assert (doc["host"], doc["basePath"], doc["schemes"]) == ("mcp.sujeeth.org", "/", ["https"])
+    assert "servers" not in doc
 
 
 def test_openapi_servers_follows_public_url(monkeypatch):
@@ -176,7 +179,7 @@ def test_openapi_servers_follows_public_url(monkeypatch):
     import mcp_server
     server = importlib.reload(mcp_server)
     doc = TestClient(server.mcp.streamable_http_app()).get("/api/openapi.json").json()
-    assert doc["servers"] == [{"url": "https://example.test"}]
+    assert (doc["host"], doc["basePath"], doc["schemes"]) == ("example.test", "/", ["https"])
 
 
 def test_openapi_tags(client):
@@ -194,20 +197,20 @@ def test_openapi_tags(client):
 
 def test_openapi_responses_use_concrete_schemas(client):
     doc = client.get("/api/openapi.json").json()
-    ok = lambda name: doc["paths"][f"/api/tools/{name}"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+    ok = lambda name: doc["paths"][f"/api/tools/{name}"]["post"]["responses"]["200"]["schema"]
     for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
-        assert ok(name) == {"$ref": "#/components/schemas/SearchResponse"}
-    assert ok("get_documents") == {"$ref": "#/components/schemas/DocumentsResponse"}
-    result = doc["components"]["schemas"]["SearchResult"]
+        assert ok(name) == {"$ref": "#/definitions/SearchResponse"}
+    assert ok("get_documents") == {"$ref": "#/definitions/DocumentsResponse"}
+    result = doc["definitions"]["SearchResult"]
     assert {"title", "url", "snippet", "source"} <= set(result["properties"])
-    assert doc["components"]["schemas"]["SearchResponse"]["properties"]["results"]["items"] == {"$ref": "#/components/schemas/SearchResult"}
+    assert doc["definitions"]["SearchResponse"]["properties"]["results"]["items"] == {"$ref": "#/definitions/SearchResult"}
 
 
 def test_every_ref_resolves(client):
     doc = client.get("/api/openapi.json").json()
     for ref in set(_refs(doc)):
-        assert ref.startswith("#/components/schemas/")
-        assert ref.rsplit("/", 1)[1] in doc["components"]["schemas"], ref
+        assert ref.startswith("#/definitions/")
+        assert ref.rsplit("/", 1)[1] in doc["definitions"], ref
 
 
 def test_response_schemas_accept_what_the_tools_return(client):
@@ -270,19 +273,19 @@ def test_openapi_test_connection_points_at_list_tools(client):
     assert not operation.get("parameters")  # Power Platform needs a GET that takes no parameters
 
 
-def test_document_has_no_openapi_31_constructs(client):
-    """OpenAPI 3.0 has no null type: optional values are `nullable`, not a "null" member of type or anyOf."""
+def test_document_has_no_null_types_or_anyof(client):
+    """Swagger 2.0 has no null type and no anyOf: optional values are `x-nullable`."""
     text = client.get("/api/openapi.json").text
-    assert '"null"' not in text
+    assert '"null"' not in text and "anyOf" not in text and "oneOf" not in text
     doc = client.get("/api/openapi.json").json()
-    limit = doc["paths"]["/api/tools/search_sujeeth_foundation"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["limit"]
-    assert limit["type"] == "integer" and limit["nullable"] is True and "anyOf" not in limit
+    (body,) = doc["paths"]["/api/tools/search_sujeeth_foundation"]["post"]["parameters"]
+    limit = body["schema"]["properties"]["limit"]
+    assert limit["type"] == "integer" and limit["x-nullable"] is True
 
 
-def test_to_openapi_30():
-    from rest_api import to_openapi_30
-    assert to_openapi_30({"type": ["string", "null"]}) == {"type": "string", "nullable": True}
-    assert to_openapi_30({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "nullable": True, "default": None}
-    assert to_openapi_30({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {
-        "anyOf": [{"type": "integer"}, {"type": "string"}], "nullable": True}
-    assert to_openapi_30({"type": "string"}) == {"type": "string"}
+def test_to_swagger_20():
+    from rest_api import to_swagger_20
+    assert to_swagger_20({"type": ["string", "null"]}) == {"type": "string", "x-nullable": True}
+    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "x-nullable": True}
+    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {"x-nullable": True}
+    assert to_swagger_20({"type": "string"}) == {"type": "string"}

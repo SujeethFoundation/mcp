@@ -8,7 +8,7 @@ tool added later (or an admin tool turned on with MCP_ADMIN_TOOLS) appears with 
     GET  /api/tools                 list the tools: name, title, description, annotations, input schema
     GET  /api/tools/{name}          describe one tool (a query string is refused: calls are POST only)
     POST /api/tools/{name}          call a tool; the JSON body is the tool's arguments
-    GET  /api/openapi.json          OpenAPI 3.0 document describing the routes above
+    GET  /api/openapi.json          Swagger 2.0 (OpenAPI 2.0) document describing the routes above, for Power Platform
 
 Calls go through `FastMCP.call_tool`, the same path an MCP `tools/call` request takes, so tool threading, retries,
 caches and result shaping are shared. The rate limiter wraps the whole ASGI app, so these routes count against the
@@ -25,6 +25,7 @@ import copy
 import json
 import sys
 from typing import Any
+from urllib.parse import urlparse
 
 from jsonschema import Draft202012Validator
 from mcp.types import CallToolResult, TextContent
@@ -99,7 +100,7 @@ def result_payload(result: Any) -> tuple[Any, bool]:
 
 
 # ------------------------------------------------------------
-# OpenAPI components: tags and response schemas
+# Swagger components: tags and response schemas
 # ------------------------------------------------------------
 # Tags and response schemas are described per tool name. A tool not listed here (an admin tool, or one added later) is
 # still documented: it gets the generic "Tools" tag and a plain object response. Objects stay open
@@ -227,88 +228,100 @@ SCHEMAS = {
 # OpenAPI
 # ------------------------------------------------------------
 
-def to_openapi_30(node: Any) -> Any:
-    """A copy of a JSON Schema fragment rewritten for OpenAPI 3.0, which has no `null` type.
+def to_swagger_20(node: Any) -> Any:
+    """A copy of a JSON Schema fragment rewritten for Swagger 2.0 (OpenAPI 2.0).
 
-    JSON Schema (and so the tool input schemas FastMCP generates) writes an optional value as
-    {"anyOf": [{"type": "integer"}, {"type": "null"}]} or {"type": ["string", "null"]}. OpenAPI 3.0 writes the same
-    thing as {"type": "integer", "nullable": true}.
+    Swagger 2.0 has no `null` type and no anyOf/oneOf. JSON Schema (and so the tool input schemas FastMCP generates)
+    writes an optional value as {"anyOf": [{"type": "integer"}, {"type": "null"}]} or {"type": ["string", "null"]};
+    Swagger 2.0 as Power Platform reads it writes {"type": "integer", "x-nullable": true}. A value that allows several
+    non-null types cannot be written at all, so it is left untyped.
     """
     if isinstance(node, list):
-        return [to_openapi_30(item) for item in node]
+        return [to_swagger_20(item) for item in node]
     if not isinstance(node, dict):
         return node
-    out = {key: to_openapi_30(value) for key, value in node.items()}
+    out = {key: to_swagger_20(value) for key, value in node.items()}
     kind = out.get("type")
     if isinstance(kind, list):
         rest = [k for k in kind if k != "null"]
         if len(rest) != len(kind):
-            out["nullable"] = True
-        out["type"] = rest[0] if len(rest) == 1 else rest
-        if len(rest) > 1:
+            out["x-nullable"] = True
+        if len(rest) == 1:
+            out["type"] = rest[0]
+        else:
             del out["type"]
-            out["anyOf"] = [{"type": k} for k in rest] + out.get("anyOf", [])
     for key in ("anyOf", "oneOf"):
-        options = out.get(key)
-        if isinstance(options, list) and any(o == {"type": "null"} for o in options):
-            options = [o for o in options if o != {"type": "null"}]
-            out["nullable"] = True
-            if len(options) == 1:
-                del out[key]
-                out.update({k: v for k, v in options[0].items() if k not in out})
-            else:
-                out[key] = options
+        options = out.pop(key, None)
+        if isinstance(options, list):
+            rest = [o for o in options if o != {"type": "null"}]
+            if len(rest) != len(options):
+                out["x-nullable"] = True
+            if len(rest) == 1:
+                out.update({k: v for k, v in rest[0].items() if k not in out})
+    if "default" in out and out["default"] is None:
+        del out["default"]  # "default": null is not a value of the non-null type; omitted means not sent
     return out
 
 
-def openapi_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
-                     server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
-    """An OpenAPI 3.0 description of the REST routes: one POST per tool, each with a tag and a response schema. The
-    read-only GET-with-query-string form of a call works but is left out of the document: arrays and objects serialize
-    awkwardly as query parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public address the routes are served from."""
-    def ref(name: str) -> dict[str, Any]:
-        return {"$ref": f"#/components/schemas/{name}"}
+def _definitions_refs(node: Any) -> Any:
+    """Point $ref at Swagger 2.0's #/definitions/ instead of OpenAPI 3's #/components/schemas/."""
+    return json.loads(json.dumps(node).replace("#/components/schemas/", "#/definitions/"))
 
-    def json_response(description: str, schema: dict[str, Any]) -> dict[str, Any]:
-        return {"description": description, "content": {"application/json": {"schema": schema}}}
+
+def swagger_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
+                     server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
+    """A Swagger 2.0 (OpenAPI 2.0) description of the REST routes, the format Power Platform custom connectors import:
+    one POST per tool, each with a tag and a response schema, plus the tool list. The per-tool describe GET works but is
+    left out to keep the connector small. Calls are POST only: arrays and objects serialize awkwardly as query
+    parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public
+    address the routes are served from; it becomes host, basePath and schemes."""
+    def ref(name: str) -> dict[str, Any]:
+        return {"$ref": f"#/definitions/{name}"}
+
+    def response(description: str, schema: dict[str, Any]) -> dict[str, Any]:
+        return {"description": description, "schema": schema}
 
     errors = {
-        "404": json_response("Unknown tool", ref("Error")),
-        "422": json_response("Arguments do not match the tool's input schema", ref("Error")),
-        "500": json_response("The tool raised an error", ref("Error")),
+        "404": response("Unknown tool", ref("Error")),
+        "422": response("Arguments do not match the tool's input schema", ref("Error")),
+        "500": response("The tool raised an error", ref("Error")),
     }
     paths: dict[str, Any] = {
         f"{prefix}/tools": {"get": {"operationId": "listTools", "summary": "List the tools", "tags": ["Catalog"],
-                                    "responses": {"200": json_response("Tool descriptors", ref("ToolList"))}}},
+                                    "responses": {"200": response("Tool descriptors", ref("ToolList"))}}},
     }
     for tool in tools:
         info = describe_tool(tool, prefix)
-        schema = to_openapi_30(tool.inputSchema or {"type": "object"})
+        schema = to_swagger_20(tool.inputSchema or {"type": "object"})
         tag, response_schema = TOOL_DOCS.get(tool.name, ("Tools", None))
-        ok = {"200": json_response("The tool's result", ref(response_schema) if response_schema else {"type": "object"})}
-        operations: dict[str, Any] = {
+        ok = {"200": response("The tool's result", ref(response_schema) if response_schema else {"type": "object"})}
+        paths[f"{prefix}/tools/{tool.name}"] = {
             "post": {
                 "operationId": f"call_{tool.name}",
                 "summary": info["title"],
                 "description": info["description"],
                 "tags": [tag],
-                "requestBody": {"required": bool(schema.get("required")), "content": {"application/json": {"schema": schema}}},
-                "responses": {**ok, "400": json_response("Body is not a JSON object", ref("Error")), **errors},
+                "parameters": [{"name": "body", "in": "body", "required": bool(schema.get("required")), "schema": schema}],
+                "responses": {**ok, "400": response("Body is not a JSON object", ref("Error")), **errors},
             },
         }
-        paths[f"{prefix}/tools/{tool.name}"] = operations
     used = {t for ops in paths.values() for op in ops.values() for t in op["tags"]}
+    parsed = urlparse(server_url)
     return {
-        "openapi": "3.0.0",
+        "swagger": "2.0",
         "info": {"title": f"{title} (REST)", "version": version,
                  "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
                  "contact": CONTACT},
-        "servers": [{"url": server_url.rstrip("/")}],
+        "host": parsed.netloc,
+        "basePath": parsed.path.rstrip("/") or "/",
+        "schemes": [parsed.scheme or "https"],
+        "consumes": ["application/json"],
+        "produces": ["application/json"],
         # Power Platform's "Test connection" calls this operation: a GET with no parameters.
         "x-ms-capabilities": {"testConnection": {"operationId": "listTools"}},
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
-        "components": {"schemas": to_openapi_30(SCHEMAS)},
+        "definitions": to_swagger_20(_definitions_refs(SCHEMAS)),
     }
 
 
@@ -334,7 +347,7 @@ def register_rest_api(mcp: Any, prefix: str = DEFAULT_PREFIX, version: str = "1.
 
     @mcp.custom_route(f"{prefix}/openapi.json", methods=["GET"])
     async def openapi(request: Request):
-        return JSONResponse(openapi_document(await mcp.list_tools(), mcp.name, version, prefix, server_url), headers=NO_STORE)
+        return JSONResponse(swagger_document(await mcp.list_tools(), mcp.name, version, prefix, server_url), headers=NO_STORE)
 
     @mcp.custom_route(prefix + "/tools/{name}", methods=["GET", "POST"])
     async def tool_resource(request: Request):
