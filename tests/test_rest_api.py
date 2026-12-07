@@ -184,3 +184,95 @@ def test_rate_limiter_covers_the_rest_routes(server):
     client = TestClient(app)
     codes = [client.get("/api/tools").status_code for _ in range(4)]
     assert codes[:2] == [200, 200] and 429 in codes[2:]
+
+
+# ---- OpenAPI: servers, tags, response schemas (Power Platform / Copilot import) ----
+
+def _refs(node):
+    if isinstance(node, dict):
+        if "$ref" in node:
+            yield node["$ref"]
+        for value in node.values():
+            yield from _refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _refs(value)
+
+
+def test_openapi_has_servers(client):
+    assert client.get("/api/openapi.json").json()["servers"] == [{"url": "https://mcp.sujeeth.org"}]
+
+
+def test_openapi_servers_follows_public_url(monkeypatch):
+    monkeypatch.setenv("MCP_PUBLIC_URL", "https://example.test/")
+    import mcp_server
+    server = importlib.reload(mcp_server)
+    doc = TestClient(server.mcp.streamable_http_app()).get("/api/openapi.json").json()
+    assert doc["servers"] == [{"url": "https://example.test"}]
+
+
+def test_openapi_tags(client):
+    doc = client.get("/api/openapi.json").json()
+    tags = {t["name"]: t["description"] for t in doc["tags"]}
+    assert tags["Search"] == "Career Compass search operations"
+    assert tags["Documents"] == "Document retrieval operations"
+    for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
+        for method in ("get", "post"):
+            assert doc["paths"][f"/api/tools/{name}"][method]["tags"] == ["Search"]
+    for method in ("get", "post"):
+        assert doc["paths"]["/api/tools/get_documents"][method]["tags"] == ["Documents"]
+    # Admin tools (MCP_ADMIN_TOOLS is on in these tests) are still documented, under the generic tag.
+    assert doc["paths"]["/api/tools/check_services"]["post"]["tags"] == ["Tools"]
+    assert {t for ops in doc["paths"].values() for op in ops.values() for t in op["tags"]} <= set(tags)
+
+
+def test_openapi_responses_use_concrete_schemas(client):
+    doc = client.get("/api/openapi.json").json()
+    ok = lambda name, method="post": doc["paths"][f"/api/tools/{name}"][method]["responses"]["200"]["content"]["application/json"]["schema"]
+    for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
+        assert ok(name) == {"$ref": "#/components/schemas/SearchResponse"}
+        assert ok(name, "get") == {"$ref": "#/components/schemas/SearchResponse"}
+    assert ok("get_documents") == {"$ref": "#/components/schemas/DocumentsResponse"}
+    result = doc["components"]["schemas"]["SearchResult"]
+    assert {"title", "url", "snippet", "source"} <= set(result["properties"])
+    assert doc["components"]["schemas"]["SearchResponse"]["properties"]["results"]["items"] == {"$ref": "#/components/schemas/SearchResult"}
+
+
+def test_every_ref_resolves(client):
+    doc = client.get("/api/openapi.json").json()
+    for ref in set(_refs(doc)):
+        assert ref.startswith("#/components/schemas/")
+        assert ref.rsplit("/", 1)[1] in doc["components"]["schemas"], ref
+
+
+def test_response_schemas_accept_what_the_tools_return(client):
+    """A response shaped like the real ones (see assemble_results and get_documents) validates against the documented schema."""
+    from jsonschema import Draft202012Validator
+    doc = client.get("/api/openapi.json").json()
+    schemas = doc["components"]["schemas"]
+
+    def check(name, sample):
+        wrapper = {"$ref": f"#/components/schemas/{name}", "components": {"schemas": schemas}}
+        errors = list(Draft202012Validator({**wrapper}).iter_errors(sample))
+        assert not errors, [e.message for e in errors]
+
+    check("SearchResponse", {
+        "query": "week 3", "queries": ["week 3"], "status": "completed", "count": 1,
+        "ontology": {"status": "ok", "matched_concepts": [{"id": "week-3"}], "domains": ["sujeeth.org"], "message": None},
+        "results": [{"title": "Week 3", "url": "https://sujeeth.org/w3", "snippet": "Resume...", "source": "website",
+                     "slot": "pinned", "rank": 1, "quick_link": True}],
+        "service_errors": [], "contract": {"version": 1, "slots": {"pinned": 1}},
+    })
+    check("SearchResponse", {"status": "out_of_scope", "out_of_scope": True, "message": "Not about the Foundation.", "count": 0, "results": []})
+    check("SearchResponse", {"error": "Please provide a query."})
+    check("DocumentsResponse", {"count": 2, "documents": [
+        {"url": "https://sujeeth.org/a", "status": "ok", "title": "A", "text": "...", "truncated": False},
+        {"url": "https://x.test", "status": "error", "error": "That document was not found."}]})
+    check("DocumentsResponse", {"error": "Provide at least one url from a search result."})
+    with pytest.raises(AssertionError):
+        check("SearchResponse", {"results": [{"title": "no url or snippet"}]})
+
+
+def test_openapi_is_a_valid_openapi_document(client):
+    validator = pytest.importorskip("openapi_spec_validator")
+    validator.validate(client.get("/api/openapi.json").json())
