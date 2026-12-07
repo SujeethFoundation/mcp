@@ -33,6 +33,7 @@ from starlette.responses import JSONResponse
 
 DEFAULT_PREFIX = "/api"
 DEFAULT_SERVER_URL = "https://mcp.sujeeth.org"
+CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -304,8 +305,9 @@ SCHEMAS = {
 
 def openapi_document(tools: list[Any], title: str, version: str, prefix: str = DEFAULT_PREFIX,
                      server_url: str = DEFAULT_SERVER_URL) -> dict[str, Any]:
-    """An OpenAPI 3.1 description of the REST routes: one POST (and for read-only tools one GET) per tool, each with a
-    tag and a response schema. `server_url` is the public address the routes are served from."""
+    """An OpenAPI 3.1 description of the REST routes: one POST per tool, each with a tag and a response schema. The
+    read-only GET-with-query-string form of a call works but is left out of the document: arrays and objects serialize
+    awkwardly as query parameters, and connector tooling (Power Platform, Copilot Studio) prefers POST actions. `server_url` is the public address the routes are served from."""
     def ref(name: str) -> dict[str, Any]:
         return {"$ref": f"#/components/schemas/{name}"}
 
@@ -336,27 +338,13 @@ def openapi_document(tools: list[Any], title: str, version: str, prefix: str = D
                 "responses": {**ok, "400": json_response("Body is not a JSON object", ref("Error")), **errors},
             },
         }
-        if info["read_only"]:
-            query_params = []
-            for name, prop in schema.get("properties", {}).items():
-                query_params.append({
-                    "name": name, "in": "query", "required": name in schema.get("required", []),
-                    "schema": prop, "style": "form", "explode": True,
-                })
-            operations["get"] = {
-                "operationId": f"get_{tool.name}",
-                "summary": info["title"],
-                "description": info["description"] + "\n\nArrays are repeated parameters; objects are JSON-encoded.",
-                "tags": [tag],
-                "parameters": query_params,
-                "responses": {**ok, "400": json_response("A query value has the wrong type", ref("Error")), **errors},
-            }
         paths[f"{prefix}/tools/{tool.name}"] = operations
     used = {t for ops in paths.values() for op in ops.values() for t in op["tags"]}
     return {
         "openapi": "3.1.0",
         "info": {"title": f"{title} (REST)", "version": version,
-                 "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint."},
+                 "description": "REST wrapper over the MCP tools. Same tools, same results as the /mcp endpoint.",
+                 "contact": CONTACT},
         "servers": [{"url": server_url.rstrip("/")}],
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,

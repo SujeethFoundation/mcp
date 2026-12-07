@@ -151,9 +151,7 @@ def test_openapi_document_covers_every_tool(server, client):
     for tool in asyncio.run(server.mcp.list_tools()):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
         assert operations["post"]["requestBody"]["content"]["application/json"]["schema"] == tool.inputSchema
-        assert "get" in operations  # every tool here is read-only
-    get = doc["paths"]["/api/tools/search_sujeeth_foundation"]["get"]
-    assert {p["name"] for p in get["parameters"]} == {"query", "limit", "more_queries", "retrieval_context"}
+        assert set(operations) == {"post"}  # the GET form works but is not documented (connector tooling prefers POST)
 
 
 def test_responses_are_not_cached(client):
@@ -217,10 +215,8 @@ def test_openapi_tags(client):
     assert tags["Search"] == "Career Compass search operations"
     assert tags["Documents"] == "Document retrieval operations"
     for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
-        for method in ("get", "post"):
-            assert doc["paths"][f"/api/tools/{name}"][method]["tags"] == ["Search"]
-    for method in ("get", "post"):
-        assert doc["paths"]["/api/tools/get_documents"][method]["tags"] == ["Documents"]
+        assert doc["paths"][f"/api/tools/{name}"]["post"]["tags"] == ["Search"]
+    assert doc["paths"]["/api/tools/get_documents"]["post"]["tags"] == ["Documents"]
     # Admin tools (MCP_ADMIN_TOOLS is on in these tests) are still documented, under the generic tag.
     assert doc["paths"]["/api/tools/check_services"]["post"]["tags"] == ["Tools"]
     assert {t for ops in doc["paths"].values() for op in ops.values() for t in op["tags"]} <= set(tags)
@@ -228,10 +224,9 @@ def test_openapi_tags(client):
 
 def test_openapi_responses_use_concrete_schemas(client):
     doc = client.get("/api/openapi.json").json()
-    ok = lambda name, method="post": doc["paths"][f"/api/tools/{name}"][method]["responses"]["200"]["content"]["application/json"]["schema"]
+    ok = lambda name: doc["paths"][f"/api/tools/{name}"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
     for name in ("search_sujeeth_foundation", "search_website", "search_wiki"):
         assert ok(name) == {"$ref": "#/components/schemas/SearchResponse"}
-        assert ok(name, "get") == {"$ref": "#/components/schemas/SearchResponse"}
     assert ok("get_documents") == {"$ref": "#/components/schemas/DocumentsResponse"}
     result = doc["components"]["schemas"]["SearchResult"]
     assert {"title", "url", "snippet", "source"} <= set(result["properties"])
@@ -276,3 +271,16 @@ def test_response_schemas_accept_what_the_tools_return(client):
 def test_openapi_is_a_valid_openapi_document(client):
     validator = pytest.importorskip("openapi_spec_validator")
     validator.validate(client.get("/api/openapi.json").json())
+
+
+def test_openapi_documents_only_list_and_post(client):
+    doc = client.get("/api/openapi.json").json()
+    assert set(doc["paths"]["/api/tools"]) == {"get"}
+    for path, operations in doc["paths"].items():
+        if path != "/api/tools":
+            assert set(operations) == {"post"}, path
+
+
+def test_openapi_contact(client):
+    assert client.get("/api/openapi.json").json()["info"]["contact"] == {
+        "name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}
