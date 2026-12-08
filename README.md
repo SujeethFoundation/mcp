@@ -8,23 +8,10 @@ A Model Context Protocol (MCP) server that lets AI assistants search and read Su
 | Wiki Search | `wikisearch` | Keyword search excerpts for the GitHub wiki; `get_documents` reads selected pages |
 | Ontology | `ontology` | Concepts, relationships, and which domains are approved |
 
-## Platform architecture
+## Documentation
 
-The Sujeeth Foundation helps college students network into their first job through Career Circles, a six-week mentorship program. Students, mentors and partners use two front ends, the static site at sujeeth.org and a Power Pages portal, both on one Dataverse environment. Azure Function apps add chat, knowledge search, payments, short links and texting. The Dataverse side (Base Camp, circles, book requests, surveys, credentials, the Career Ascent course) ships as Dataverse solutions and has no repo.
-
-| Repo (README) | Role |
-|---|---|
-| [`sujeethfoundation.github.io`](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/README.md) | Website at sujeeth.org, wiki, Discussions, course player and Power Pages CSS |
-| [`chat`](https://github.com/SujeethFoundation/chat/blob/main/README.md) | Chat API behind the site's assistant widget |
-| [`mcp`](https://github.com/SujeethFoundation/mcp/blob/main/README.md) | MCP server (Career Compass) that AI assistants use to search Foundation knowledge |
-| [`ontology`](https://github.com/SujeethFoundation/ontology/blob/main/README.md) | Concept graph and governance: concepts, approved domains, Feelings API |
-| [`websearch`](https://github.com/SujeethFoundation/websearch/blob/main/README.md) | Crawler and hybrid search over ontology-approved websites |
-| [`wikisearch`](https://github.com/SujeethFoundation/wikisearch/blob/main/README.md) | Keyword search over the GitHub wiki |
-| [`payments`](https://github.com/SujeethFoundation/payments/blob/main/README.md) | PayPal checkout and webhook for online courses |
-| [`shortener`](https://github.com/SujeethFoundation/shortener/blob/main/README.md) | Link shortener for go.sujeeth.org |
-| [`acs-sms-bot`](https://github.com/SujeethFoundation/acs-sms-bot/blob/main/readme.md) | Texting through Azure Communication Services |
-
-Architecture docs, in the website repo's `architecture/` folder: [platform architecture](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/architecture/platform-architecture.md) (repos, Azure apps, how they connect), [data model and portal](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/architecture/platform-data-model-and-portal.md) (Dataverse tables, solutions, Power Pages) and [business architecture](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/architecture/business-architecture.md) (vision, assumptions, tests). This block is the same in every repo's README; the canonical copy is in the platform architecture doc.
+This repo follows the [Sujeeth Foundation documentation standard](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/docs/github.md).
+The platform map is in the [platform architecture doc](https://github.com/SujeethFoundation/sujeethfoundation.github.io/blob/main/docs/platform-architecture.md).
 
 **This repo:** called by the Foundation's chat agent (the `chat` repo) and by hosted AI assistants such as Claude and ChatGPT. It calls `ontology`, `websearch` and `wikisearch`. The MCP endpoint is `/mcp` on whatever host serves it: `http://127.0.0.1:8000/mcp` locally and `https://mcp.sujeeth.org/mcp` in production.
 
@@ -335,3 +322,15 @@ Students can connect some tools themselves (for example YouSpot for researching 
 - **In the ontology.** A tool is a class with `category: "tool"`, a `name`, a `definition`, and a `tool` object: `url` (required), `kind` (`app`, `mcp` or `connector`), `connect` (what the student does to start, in the words the agent should use), `fit_when`, and, for a tool with an MCP server, `mcp_url` and `available_in` (where students can add it, for example the Claude connector directory or ChatGPT). A relationship `tool` `helps_with` `skill` (not `supports`, which already means one concept grounds another) says what it helps with, with an optional `weight` (0 to 1, default 0.5) and `reason` (one line on why it helps).
 - **In the plan.** The model returns `tool_intent`: `asked` (the person asked for a tool), `fits` (a practical how-to where a tool is a natural next step) or `none` (including feeling-only questions).
 - **In the response.** Unless `tool_intent` is `none`, `suggested_tools` lists up to `MCP_SUGGESTED_TOOLS_MAX` tools that support a matched concept, best weight first. `agent_instructions` tells the agent to offer one only when it fits, as an option, and never as required or as something it ran. For `fits`, the agent answers first and mentions at most one at the end.
+
+## Seams
+
+Every connection this repo has with another part of the platform. The standard keeps the cross-repo table.
+
+| Direction | Other side | How | Contract lives in |
+|---|---|---|---|
+| Called by | `chat` agent and hosted AI assistants such as Claude and ChatGPT | MCP endpoint `/mcp` (`https://mcp.sujeeth.org/mcp`) and the REST API | Tools and REST API sections |
+| Calls | `ontology` | Slim catalog `/api/ontology/catalog` (version 2, ETag, 304) and `POST /api/ontology/feelings/resolve` | The ontology README and CHANGELOG (1.15.15: deploy mcp first) |
+| Calls | `websearch` and `wikisearch` | Matched concepts and approved domains in, ranked chunks out | Their READMEs |
+| Calls | Azure OpenAI Responses API (GPT-6 Luna) | Resolves ontology concepts for each question | Settings section |
+| Writes | Outcome tables `mcpoutcomes` and `mcpoutcomescounts` | Anonymous question outcomes, read weekly by the ontology feedback job | Operating notes; the ontology README (Weekly ontology feedback) |
