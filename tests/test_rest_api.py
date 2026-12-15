@@ -121,7 +121,10 @@ def test_openapi_document_covers_every_tool(server, client):
         operations = doc["paths"][f"/api/tools/{tool.name}"]
         from rest_api import to_swagger_20
         (body,) = operations["post"]["parameters"]
-        assert body["in"] == "body" and body["schema"] == to_swagger_20(tool.inputSchema)
+        raw = to_swagger_20(tool.inputSchema)
+        assert body["in"] == "body" and body["schema"]["type"] == "object"
+        assert set(body["schema"]["properties"]) == set(raw["properties"])  # same arguments; the document adds summaries and key docs
+        assert body["schema"].get("required") == raw.get("required")
         assert set(operations) == {"post"}  # the per-tool describe GET works but is not documented
 
 
@@ -225,10 +228,10 @@ def test_response_schemas_accept_what_the_tools_return(client):
 
     check("SearchResponse", {
         "query": "week 3", "queries": ["week 3"], "status": "completed", "count": 1,
-        "ontology": {"status": "ok", "matched_concepts": [{"id": "week-3"}], "domains": ["sujeeth.org"], "message": None},
+        "ontology": {"status": "ok", "matched_concepts": ["week-3"], "feelings_route": {"status": "resolved", "intent": None, "frameworks": [{"framework_id": "f1", "intent_match": True, "ranking_score": 0.8}]}, "domains": ["sujeeth.org"], "message": None},
         "results": [{"title": "Week 3", "url": "https://sujeeth.org/w3", "snippet": "Resume...", "source": "website",
                      "slot": "pinned", "rank": 1, "quick_link": True}],
-        "service_errors": [], "contract": {"version": 1, "slots": {"pinned": 1}},
+        "service_errors": [{"service": "wikisearch", "error": "Service request timed out."}], "contract": {"version": 1, "slots": {"pinned": 1}},
     })
     check("SearchResponse", {"status": "out_of_scope", "out_of_scope": True, "message": "Not about the Foundation.", "count": 0, "results": []})
     check("SearchResponse", {"error": "Please provide a query."})
@@ -298,3 +301,101 @@ def test_connector_title_and_description_meet_microsoft_rules(client):
     for word in ("api", "connector", "power apps", "copilot studio", "power automate"):
         assert word not in info["title"].lower() and word not in info["description"].lower()
     assert 30 <= len(info["description"]) <= 500
+
+
+# ---- Microsoft certification 5000.2: summaries, exact schemas, no empty schemas ----
+
+@pytest.fixture
+def public_doc(monkeypatch):
+    """The document as production serves it: public tools only."""
+    monkeypatch.delenv("MCP_ADMIN_TOOLS", raising=False)
+    import mcp_server
+    server = importlib.reload(mcp_server)
+    return TestClient(server.mcp.streamable_http_app()).get("/api/openapi.json").json()
+
+
+def _schema_nodes(node, where):
+    """Every schema in a document, with where it is: a schema has a type, a $ref, properties or items."""
+    if isinstance(node, dict):
+        if {"type", "$ref", "properties", "items"} & set(node) and "in" not in node and "operationId" not in node:
+            yield where, node
+        for key, value in node.items():
+            if key in ("properties", "definitions"):
+                for name, sub in value.items():
+                    yield from _schema_nodes(sub, f"{where}/{key}/{name}")
+            elif key in ("schema", "items", "parameters", "responses", "paths", "post"):
+                yield from _schema_nodes(value, f"{where}/{key}")
+            elif isinstance(value, dict) and key not in ("x-ms-capabilities",):
+                yield from _schema_nodes(value, f"{where}/{key}")
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            yield from _schema_nodes(item, f"{where}[{i}]")
+
+
+def test_summaries_are_short_and_alphanumeric(public_doc):
+    import re
+    summaries = [(path, op["summary"]) for path, ops in public_doc["paths"].items() for op in ops.values()]
+    for definition in public_doc["definitions"].values():
+        pass
+    for path, ops in public_doc["paths"].items():
+        for op in ops.values():
+            for param in op["parameters"]:
+                for name, prop in param["schema"]["properties"].items():
+                    assert "x-ms-summary" in prop, (path, name)
+                    summaries.append((f"{path}#{name}", prop["x-ms-summary"]))
+                    for sub in prop.get("properties", {}).values():
+                        summaries.append((f"{path}#{name}.*", sub["x-ms-summary"]))
+    assert summaries
+    for where, text in summaries:
+        assert len(text) <= 80 and re.fullmatch(r"[A-Za-z0-9() ]+", text), (where, text)
+
+
+def test_no_empty_schemas_anywhere(public_doc):
+    problems = []
+    for where, node in _schema_nodes(public_doc, ""):
+        if "$ref" in node:
+            continue
+        kind = node.get("type")
+        if kind is None:
+            problems.append((where, "no type"))
+        elif kind == "object" and not node.get("properties"):
+            problems.append((where, "object without properties"))
+        elif kind == "array" and not node.get("items"):
+            problems.append((where, "array without items"))
+    assert not problems, problems
+
+
+def test_every_operation_has_exact_response_schemas(public_doc):
+    for path, ops in public_doc["paths"].items():
+        for op in ops.values():
+            assert set(op["responses"]) == {"200", "400", "404", "422", "500"}
+            for code, response in op["responses"].items():
+                assert "$ref" in response["schema"], (path, code)
+            assert op["responses"]["422"]["schema"] == {"$ref": "#/definitions/ValidationError"}
+
+
+def test_validation_error_schema_matches_the_real_422(client, public_doc):
+    body = client.post("/api/tools/search_wiki", json={}).json()
+    problem = public_doc["definitions"]["ValidationProblem"]["properties"]
+    assert isinstance(body["detail"], list) and set(body["detail"][0]) == set(problem)
+    assert public_doc["definitions"]["ValidationError"]["properties"]["detail"]["type"] == "array"
+    assert public_doc["definitions"]["Error"]["properties"]["detail"]["type"] == "string"
+    not_found = client.get("/api/tools/nope")
+    assert isinstance(client.post("/api/tools/nope", json={}).json()["detail"], str)
+
+
+def test_retrieval_context_documents_the_keys_the_server_reads(public_doc):
+    (body,) = public_doc["paths"]["/api/tools/search_sujeeth_foundation"]["post"]["parameters"]
+    context = body["schema"]["properties"]["retrieval_context"]
+    assert set(context["properties"]) == {"feeling", "career_context", "source"}
+    assert context["required"] == ["feeling", "career_context"] and context["x-nullable"] is True
+
+
+def test_connector_metadata_is_directly_under_paths(client):
+    doc = client.get("/api/openapi.json").json()
+    keys = list(doc)
+    assert keys[keys.index("paths") + 1] == "x-ms-connector-metadata"
+    metadata = {m["propertyName"]: m["propertyValue"] for m in doc["x-ms-connector-metadata"]}
+    assert metadata["Website"] == "https://www.sujeeth.org"
+    assert metadata["Privacy policy"] == "https://www.sujeeth.org/legal/Privacy-Policy/"
+    assert len(metadata["Categories"].split(";")) <= 2

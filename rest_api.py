@@ -39,6 +39,11 @@ DEFAULT_SERVER_URL = "https://mcp.sujeeth.org"
 CONNECTOR_TITLE = "Career Compass"
 CONNECTOR_DESCRIPTION = ("Search the Sujeeth Foundation's website and wiki for career guidance and Career Circles mentorship "
                          "information, and read the full text of the pages found.")
+CONNECTOR_METADATA = [  # Microsoft requires these three; Categories is at most two from its published list, joined by ";"
+    {"propertyName": "Website", "propertyValue": "https://www.sujeeth.org"},
+    {"propertyName": "Privacy policy", "propertyValue": "https://www.sujeeth.org/legal/Privacy-Policy/"},
+    {"propertyName": "Categories", "propertyValue": "AI;Content and Files"},
+]
 CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -117,6 +122,24 @@ TAGS = [
     {"name": "Tools", "description": "Other tools registered on the server (diagnostic and ontology tools when MCP_ADMIN_TOOLS is on)"},
 ]
 
+# The tool's own input schema types retrieval_context as a free-form map, but the server reads only these keys
+# (clean_retrieval_context in mcp_server.py). The documented schema names them so no property is empty.
+INPUT_OVERRIDES = {
+    ("search_sujeeth_foundation", "retrieval_context"): {
+        "type": "object",
+        "description": "The feeling and career topic active in the conversation so far; the server decides whether it still applies",
+        "required": ["feeling", "career_context"],
+        "properties": {
+            "feeling": {"type": "string", "x-ms-summary": "Feeling",
+                        "description": "An ontology feeling id, up to 80 characters"},
+            "career_context": {"type": "string", "x-ms-summary": "Career Context",
+                               "description": "The career topic the feeling is about, up to 160 characters"},
+            "source": {"type": "string", "x-ms-summary": "Source", "enum": ["previous_turn", "summary"],
+                       "description": "Where the context came from; anything else is treated as the conversation"},
+        },
+    },
+}
+
 TOOL_DOCS = {
     "search_sujeeth_foundation": ("Search", "SearchResponse"),
     "search_website": ("Search", "SearchResponse"),
@@ -130,7 +153,19 @@ _NULLABLE_STR = {"type": ["string", "null"]}
 SCHEMAS = {
     "Error": {
         "type": "object", "required": ["error"],
-        "properties": {"error": {**_STR, "description": "What went wrong"}, "detail": {"description": "Where, when the error is about the request"}},
+        "properties": {"error": {**_STR, "description": "What went wrong"},
+                       "detail": {**_STR, "description": "What the error is about, such as the tool name or the parse failure"}},
+    },
+    "ValidationProblem": {
+        "type": "object", "required": ["path", "message"],
+        "properties": {"path": {**_STR, "description": "The argument that failed, or (body) for the whole body"},
+                       "message": {**_STR, "description": "Why it failed"}},
+    },
+    "ValidationError": {
+        "type": "object", "required": ["error", "detail"],
+        "properties": {"error": {**_STR, "description": "What went wrong"},
+                       "detail": {"type": "array", "items": {"$ref": "#/components/schemas/ValidationProblem"},
+                                  "description": "One entry per argument that does not match the tool's input schema"}},
     },
     "SearchResult": {
         "type": "object",
@@ -151,17 +186,46 @@ SCHEMAS = {
         },
         "additionalProperties": True,
     },
+    "Framework": {
+        "type": "object",
+        "description": "A feelings framework the question maps to",
+        "properties": {
+            "framework_id": _STR, "framework_name": _STR,
+            "intent_match": {"type": "boolean", "description": "True when the framework fits the intent of the question"},
+            "ranking_score": {"type": "number"},
+            "guardrail": {**_STR, "description": "When to foreground this framework in a reply"},
+        },
+        "additionalProperties": True,
+    },
+    "FeelingsRoute": {
+        "type": "object",
+        "description": "How feelings in the question were routed to frameworks",
+        "properties": {
+            "status": {**_STR, "description": "resolved or unavailable"},
+            "intent": _NULLABLE_STR,
+            "degraded": {"type": "boolean", "description": "True when the feelings service could not be reached"},
+            "message": _STR,
+            "frameworks": {"type": "array", "items": {"$ref": "#/components/schemas/Framework"}},
+        },
+        "additionalProperties": True,
+    },
     "Ontology": {
         "type": "object",
         "description": "How the question was resolved against the Foundation's ontology",
         "properties": {
             "status": _NULLABLE_STR,
             "ontology_version": _NULLABLE_STR,
-            "matched_concepts": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+            "matched_concepts": {"type": "array", "items": _STR, "description": "Ids of the career topics the question matched"},
             "domains": {"type": "array", "items": _STR, "description": "Approved websites searched for this question"},
             "message": _NULLABLE_STR,
-            "feelings_route": {"type": "object", "additionalProperties": True},
+            "feelings_route": {"$ref": "#/components/schemas/FeelingsRoute"},
         },
+        "additionalProperties": True,
+    },
+    "ServiceError": {
+        "type": "object",
+        "description": "A service that failed while the search ran; the results are what the others returned",
+        "properties": {"service": {**_STR, "description": "ontology, websearch or wikisearch"}, "error": _STR},
         "additionalProperties": True,
     },
     "SearchResponse": {
@@ -177,7 +241,7 @@ SCHEMAS = {
             "ontology": {"$ref": "#/components/schemas/Ontology"},
             "count": {"type": "integer", "description": "Number of results returned"},
             "results": {"type": "array", "items": {"$ref": "#/components/schemas/SearchResult"}},
-            "service_errors": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+            "service_errors": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceError"}},
             "error": {**_STR, "description": "Present instead of results when the tool could not answer"},
         },
         "additionalProperties": True,
@@ -273,13 +337,21 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
 
     errors = {
         "404": response("Unknown tool", ref("Error")),
-        "422": response("Arguments do not match the tool's input schema", ref("Error")),
+        "422": response("Arguments do not match the tool's input schema", ref("ValidationError")),
         "500": response("The tool raised an error", ref("Error")),
     }
     paths: dict[str, Any] = {}
     for tool in tools:
         info = describe_tool(tool, prefix)
         schema = to_swagger_20(tool.inputSchema or {"type": "object"})
+        schema.pop("title", None)  # the generated "search_wikiArguments" has an underscore; summaries are alphanumeric
+        for name, prop in schema.get("properties", {}).items():
+            if "title" in prop:
+                prop["x-ms-summary"] = prop.pop("title")
+            override = INPUT_OVERRIDES.get((tool.name, name))
+            if override:
+                schema["properties"][name] = {**override, "x-ms-summary": prop.get("x-ms-summary", name),
+                                              **({"x-nullable": True} if prop.get("x-nullable") else {})}
         tag, response_schema = TOOL_DOCS.get(tool.name, ("Tools", None))
         ok = {"200": response("The tool's result", ref(response_schema) if response_schema else {"type": "object"})}
         paths[f"{prefix}/tools/{tool.name}"] = {
@@ -305,6 +377,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         "produces": ["application/json"],
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
+        "x-ms-connector-metadata": CONNECTOR_METADATA,  # must sit directly under paths
         "definitions": to_swagger_20(_definitions_refs(SCHEMAS)),
     }
 
