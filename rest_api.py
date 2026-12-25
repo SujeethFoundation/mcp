@@ -39,6 +39,11 @@ DEFAULT_SERVER_URL = "https://mcp.sujeeth.org"
 CONNECTOR_TITLE = "Career Compass"
 CONNECTOR_DESCRIPTION = ("Search the Sujeeth Foundation's website and wiki for career guidance and Career Circles mentorship "
                          "information, and read the full text of the pages found.")
+CONNECTOR_METADATA = [  # Microsoft requires these three; Categories is at most two from its published list, joined by ";"
+    {"propertyName": "Website", "propertyValue": "https://www.sujeeth.org"},
+    {"propertyName": "Privacy policy", "propertyValue": "https://www.sujeeth.org/legal/Privacy-Policy/"},
+    {"propertyName": "Categories", "propertyValue": "AI;Content and Files"},
+]
 CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -372,6 +377,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         "produces": ["application/json"],
         "tags": [t for t in TAGS if t["name"] in used],
         "paths": paths,
+        "x-ms-connector-metadata": CONNECTOR_METADATA,  # must sit directly under paths
         "definitions": to_swagger_20(_definitions_refs(SCHEMAS)),
     }
 

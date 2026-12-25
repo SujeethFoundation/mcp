@@ -389,3 +389,13 @@ def test_retrieval_context_documents_the_keys_the_server_reads(public_doc):
     context = body["schema"]["properties"]["retrieval_context"]
     assert set(context["properties"]) == {"feeling", "career_context", "source"}
     assert context["required"] == ["feeling", "career_context"] and context["x-nullable"] is True
+
+
+def test_connector_metadata_is_directly_under_paths(client):
+    doc = client.get("/api/openapi.json").json()
+    keys = list(doc)
+    assert keys[keys.index("paths") + 1] == "x-ms-connector-metadata"
+    metadata = {m["propertyName"]: m["propertyValue"] for m in doc["x-ms-connector-metadata"]}
+    assert metadata["Website"] == "https://www.sujeeth.org"
+    assert metadata["Privacy policy"] == "https://www.sujeeth.org/legal/Privacy-Policy/"
+    assert len(metadata["Categories"].split(";")) <= 2
