@@ -399,3 +399,34 @@ def test_connector_metadata_is_directly_under_paths(client):
     assert metadata["Website"] == "https://www.sujeeth.org"
     assert metadata["Privacy policy"] == "https://www.sujeeth.org/legal/Privacy-Policy/"
     assert len(metadata["Categories"].split(";")) <= 2
+
+
+def test_every_field_has_a_description(public_doc):
+    """Microsoft's checklist: nothing in the connector is missing a summary, description or visibility."""
+    missing = []
+
+    def walk(node, where):
+        for name, prop in node.get("properties", {}).items():
+            if "$ref" in prop:
+                continue
+            if not prop.get("description"):
+                missing.append(f"{where}.{name}")
+            walk(prop, f"{where}.{name}")
+
+    for path, ops in public_doc["paths"].items():
+        op = ops["post"]
+        assert op["summary"] and op["description"] and op["x-ms-visibility"] in {"important", "advanced"}, path
+        schema = op["parameters"][0]["schema"]
+        walk(schema, path)
+        for name, prop in schema["properties"].items():
+            assert (prop.get("x-ms-visibility") == "advanced") == (name not in schema["required"]), (path, name)
+    for name, schema in public_doc["definitions"].items():
+        walk(schema, name)
+    assert not missing, missing
+
+
+def test_input_descriptions_name_real_arguments(public_doc):
+    import rest_api
+    for tool, name in rest_api.INPUT_DESCRIPTIONS:
+        schema = public_doc["paths"][f"/api/tools/{tool}"]["post"]["parameters"][0]["schema"]
+        assert name in schema["properties"], (tool, name)
