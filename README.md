@@ -87,6 +87,8 @@ curl -X POST https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation -H "con
 curl -X POST https://mcp.sujeeth.org/api/tools/get_documents -H "content-type: application/json" -d '{"urls":["https://sujeeth.org/..."]}'
 ```
 
+Fields with no value are left out of a REST result rather than sent as `null` (the MCP endpoint still sends them), because the Power Platform connector test rejects a null.
+
 Status codes: `200` result, `400` body is malformed, `404` unknown tool, `405` GET with a query string (calls are POST only), `422` arguments fail the tool's input schema (the response names each field), `500` the tool raised. A tool's own error answer (an empty query, an unreachable backend) is still `200` with `{"error": ...}`, the same text an MCP client receives. `MCP_ADMIN_TOOLS=true` adds the admin tools here too. Set `MCP_REST_API=false` to serve MCP only, or `MCP_REST_PREFIX` to move the routes.
 
 ## Run locally (Windows PowerShell)

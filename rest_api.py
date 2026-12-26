@@ -109,6 +109,16 @@ def result_payload(result: Any) -> tuple[Any, bool]:
     return {"content": [block.model_dump(mode="json", exclude_none=True) for block in result]}, is_error
 
 
+def omit_nulls(value: Any) -> Any:
+    """The value without object fields that are null, at any depth. An absent field and a null one mean the same here, and
+    Power Platform's connector test fails a null where the Swagger declares a string. List items are kept."""
+    if isinstance(value, dict):
+        return {key: omit_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [omit_nulls(item) for item in value]
+    return value
+
+
 # ------------------------------------------------------------
 # Swagger components: tags and response schemas
 # ------------------------------------------------------------
@@ -167,7 +177,6 @@ TOOL_DOCS = {
 }
 
 _STR = {"type": "string"}
-_NULLABLE_STR = {"type": ["string", "null"]}
 
 SCHEMAS = {
     "Error": {
@@ -195,7 +204,7 @@ SCHEMAS = {
             "url": {**_STR, "description": "Pass this exactly as returned to get_documents"},
             "snippet": {**_STR, "description": "An excerpt that can stop mid-sentence"},
             "source": {**_STR, "description": "wiki, website, or quick_link"},
-            "domain": {**_NULLABLE_STR, "description": "Host of the page"},
+            "domain": {**_STR, "description": "Host of the page"},
             "slot": {"type": "string", "enum": ["pinned", "feelings", "spotlight", "wiki", "web"],
                      "description": "Which seat of the results contract this result fills (search_sujeeth_foundation)"},
             "rank": {"type": "integer", "description": "Position in the response, from 1"},
@@ -212,7 +221,7 @@ SCHEMAS = {
             "framework_id": {**_STR, "description": "Id of the framework in the ontology"},
             "framework_name": {**_STR, "description": "Name of the framework"},
             "intent_match": {"type": "boolean", "description": "True when the framework fits the intent of the question"},
-            "ranking_score": {"type": "number", "description": "How the framework ranked against the others"},
+            # ranking_score is returned but not declared: it can be 1.81 or 2, and the connector test fails one or the other.
             "guardrail": {**_STR, "description": "When to foreground this framework in a reply"},
         },
         "additionalProperties": True,
@@ -222,7 +231,7 @@ SCHEMAS = {
         "description": "How feelings in the question were routed to frameworks",
         "properties": {
             "status": {**_STR, "description": "resolved or unavailable"},
-            "intent": {**_NULLABLE_STR, "description": "The intent found in the question"},
+            "intent": {**_STR, "description": "The intent found in the question"},
             "degraded": {"type": "boolean", "description": "True when the feelings service could not be reached"},
             "message": {**_STR, "description": "Why feelings guidance is unavailable, when it is"},
             "frameworks": {"type": "array", "items": {"$ref": "#/components/schemas/Framework"},
@@ -234,11 +243,11 @@ SCHEMAS = {
         "type": "object",
         "description": "How the question was resolved against the Foundation's ontology",
         "properties": {
-            "status": {**_NULLABLE_STR, "description": "resolved, no_match or unavailable"},
-            "ontology_version": {**_NULLABLE_STR, "description": "Version of the ontology used"},
+            "status": {**_STR, "description": "resolved, no_match or unavailable"},
+            "ontology_version": {**_STR, "description": "Version of the ontology used"},
             "matched_concepts": {"type": "array", "items": _STR, "description": "Ids of the career topics the question matched"},
             "domains": {"type": "array", "items": _STR, "description": "Approved websites searched for this question"},
-            "message": {**_NULLABLE_STR, "description": "A note about how the question was resolved"},
+            "message": {**_STR, "description": "A note about how the question was resolved"},
             "feelings_route": {"$ref": "#/components/schemas/FeelingsRoute"},
         },
         "additionalProperties": True,
@@ -260,7 +269,7 @@ SCHEMAS = {
             "out_of_scope": {"type": "boolean", "description": "True when the question is not about careers or the Foundation"},
             "message": {**_STR, "description": "Reply to the visitor as written when status is out_of_scope"},
             "needs_clarification": {"type": "boolean", "description": "Ask the visitor one question before answering"},
-            "suggested_question": {**_NULLABLE_STR, "description": "The question to ask when needs_clarification is true"},
+            "suggested_question": {**_STR, "description": "The question to ask when needs_clarification is true"},
             "service_degraded": {"type": "boolean", "description": "True when a search service failed, so results may be incomplete"},
             "agent_instructions": {**_STR, "description": "Guidance for an assistant on citing and presenting the results"},
             "ontology": {"$ref": "#/components/schemas/Ontology"},
@@ -482,4 +491,4 @@ def register_rest_api(mcp: Any, prefix: str = DEFAULT_PREFIX, version: str = "1.
             _log(f"rest_tool_failed tool={name} error={type(exc).__name__}: {exc}")
             return _problem(500, "tool failed", str(exc))
         payload, is_error = result_payload(result)
-        return JSONResponse(payload, status_code=500 if is_error else 200, headers=NO_STORE)
+        return JSONResponse(omit_nulls(payload), status_code=500 if is_error else 200, headers=NO_STORE)

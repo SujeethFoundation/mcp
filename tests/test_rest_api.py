@@ -219,11 +219,11 @@ def test_every_ref_resolves(client):
 def test_response_schemas_accept_what_the_tools_return(client):
     """A response shaped like the real ones (see assemble_results and get_documents) validates against the documented schema."""
     from jsonschema import Draft202012Validator
-    from rest_api import SCHEMAS as schemas  # the JSON Schema source; the served document rewrites nulls as `nullable`
+    from rest_api import SCHEMAS as schemas, omit_nulls  # the JSON Schema source; the served document rewrites nulls as `nullable`
 
     def check(name, sample):
         wrapper = {"$ref": f"#/components/schemas/{name}", "components": {"schemas": schemas}}
-        errors = list(Draft202012Validator({**wrapper}).iter_errors(sample))
+        errors = list(Draft202012Validator({**wrapper}).iter_errors(omit_nulls(sample)))
         assert not errors, [e.message for e in errors]
 
     check("SearchResponse", {
@@ -451,3 +451,17 @@ def test_every_number_has_a_format(public_doc):
     assert found
     expected = {"integer": "int32", "number": "float"}
     assert all(fmt == expected[kind] for _, kind, fmt in found), found
+
+
+def test_nulls_are_left_out_of_a_result(server, client, monkeypatch):
+    _fake_tool(server, monkeypatch, {
+        "status": "completed", "count": 0, "out_of_scope": False, "suggested_question": None, "results": [],
+        "ontology": {"message": None, "feelings_route": {"intent": None, "frameworks": [{"framework_id": "f", "guardrail": None}]}}})
+    body = client.post("/api/tools/search_sujeeth_foundation", json={"query": "x"}).json()
+    assert body == {"status": "completed", "count": 0, "out_of_scope": False, "results": [],
+                    "ontology": {"feelings_route": {"frameworks": [{"framework_id": "f"}]}}}
+
+
+def test_no_response_field_is_nullable(public_doc):
+    import json
+    assert "x-nullable" not in json.dumps(public_doc["definitions"])
