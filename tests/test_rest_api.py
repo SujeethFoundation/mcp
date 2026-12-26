@@ -289,7 +289,7 @@ def test_document_has_no_null_types_or_anyof(client):
 def test_to_swagger_20():
     from rest_api import to_swagger_20
     assert to_swagger_20({"type": ["string", "null"]}) == {"type": "string", "x-nullable": True}
-    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "x-nullable": True}
+    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "format": "int32", "x-nullable": True}
     assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {"x-nullable": True}
     assert to_swagger_20({"type": "string"}) == {"type": "string"}
 
