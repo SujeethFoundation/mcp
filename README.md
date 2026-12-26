@@ -80,12 +80,14 @@ Every tool is also a plain HTTP resource, for callers that do not speak MCP (scr
 | `GET /api/tools` | Lists tools: name, title, description, annotations, `input_schema` |
 | `GET /api/tools/{name}` | Describes one tool |
 | `POST /api/tools/{name}` | Calls it. The JSON body is the tool's arguments |
-| `GET /api/openapi.json` | Swagger 2.0 (OpenAPI 2.0) description of the above, the format Power Platform custom connectors import, with contact details, the four POST actions only (the GET routes above are not in it, and so there is no Test connection), `host`/`basePath`/`schemes` from `MCP_PUBLIC_URL` (default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas, for Power Platform and Copilot import |
+| `GET /api/openapi.json` | Swagger 2.0 (OpenAPI 2.0) description of the above, the format Power Platform custom connectors import, with contact details, the four POST actions only (the GET routes above are not in it, and so there is no Test connection), `host`/`basePath`/`schemes` from `MCP_PUBLIC_URL` (default `https://mcp.sujeeth.org`), tags (`Search`, `Documents`) and concrete response schemas (integers are `int32`, which the Power Platform connector test requires), for Power Platform and Copilot import |
 
 ```
 curl -X POST https://mcp.sujeeth.org/api/tools/search_sujeeth_foundation -H "content-type: application/json" -d '{"query":"what is a career circle"}'
 curl -X POST https://mcp.sujeeth.org/api/tools/get_documents -H "content-type: application/json" -d '{"urls":["https://sujeeth.org/..."]}'
 ```
+
+Fields with no value are left out of a REST result rather than sent as `null` (the MCP endpoint still sends them), because the Power Platform connector test rejects a null.
 
 Status codes: `200` result, `400` body is malformed, `404` unknown tool, `405` GET with a query string (calls are POST only), `422` arguments fail the tool's input schema (the response names each field), `500` the tool raised. A tool's own error answer (an empty query, an unreachable backend) is still `200` with `{"error": ...}`, the same text an MCP client receives. `MCP_ADMIN_TOOLS=true` adds the admin tools here too. Set `MCP_REST_API=false` to serve MCP only, or `MCP_REST_PREFIX` to move the routes.
 

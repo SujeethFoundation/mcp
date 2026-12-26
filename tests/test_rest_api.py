@@ -219,11 +219,11 @@ def test_every_ref_resolves(client):
 def test_response_schemas_accept_what_the_tools_return(client):
     """A response shaped like the real ones (see assemble_results and get_documents) validates against the documented schema."""
     from jsonschema import Draft202012Validator
-    from rest_api import SCHEMAS as schemas  # the JSON Schema source; the served document rewrites nulls as `nullable`
+    from rest_api import SCHEMAS as schemas, omit_nulls  # the JSON Schema source; the served document rewrites nulls as `nullable`
 
     def check(name, sample):
         wrapper = {"$ref": f"#/components/schemas/{name}", "components": {"schemas": schemas}}
-        errors = list(Draft202012Validator({**wrapper}).iter_errors(sample))
+        errors = list(Draft202012Validator({**wrapper}).iter_errors(omit_nulls(sample)))
         assert not errors, [e.message for e in errors]
 
     check("SearchResponse", {
@@ -289,7 +289,7 @@ def test_document_has_no_null_types_or_anyof(client):
 def test_to_swagger_20():
     from rest_api import to_swagger_20
     assert to_swagger_20({"type": ["string", "null"]}) == {"type": "string", "x-nullable": True}
-    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "x-nullable": True}
+    assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}) == {"type": "integer", "format": "int32", "x-nullable": True}
     assert to_swagger_20({"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}) == {"x-nullable": True}
     assert to_swagger_20({"type": "string"}) == {"type": "string"}
 
@@ -399,3 +399,69 @@ def test_connector_metadata_is_directly_under_paths(client):
     assert metadata["Website"] == "https://www.sujeeth.org"
     assert metadata["Privacy policy"] == "https://www.sujeeth.org/legal/Privacy-Policy/"
     assert len(metadata["Categories"].split(";")) <= 2
+
+
+def test_every_field_has_a_description(public_doc):
+    """Microsoft's checklist: nothing in the connector is missing a summary, description or visibility."""
+    missing = []
+
+    def walk(node, where):
+        for name, prop in node.get("properties", {}).items():
+            if "$ref" in prop:
+                continue
+            if not prop.get("description"):
+                missing.append(f"{where}.{name}")
+            walk(prop, f"{where}.{name}")
+
+    for path, ops in public_doc["paths"].items():
+        op = ops["post"]
+        assert op["summary"] and op["description"] and op["x-ms-visibility"] in {"important", "advanced"}, path
+        schema = op["parameters"][0]["schema"]
+        walk(schema, path)
+        for name, prop in schema["properties"].items():
+            assert (prop.get("x-ms-visibility") == "advanced") == (name not in schema["required"]), (path, name)
+    for name, schema in public_doc["definitions"].items():
+        walk(schema, name)
+    assert not missing, missing
+
+
+def test_input_descriptions_name_real_arguments(public_doc):
+    import rest_api
+    for tool, name in rest_api.INPUT_DESCRIPTIONS:
+        schema = public_doc["paths"][f"/api/tools/{tool}"]["post"]["parameters"][0]["schema"]
+        assert name in schema["properties"], (tool, name)
+
+
+def test_every_number_has_a_format(public_doc):
+    """Power Platform's connector test fails an integer that has no format."""
+    found = []
+
+    def walk(node, where):
+        if isinstance(node, list):
+            for i, item in enumerate(node):
+                walk(item, f"{where}[{i}]")
+        elif isinstance(node, dict):
+            if node.get("type") in ("integer", "number"):
+                found.append((where, node["type"], node.get("format")))
+            for key, value in node.items():
+                walk(value, f"{where}.{key}")
+
+    walk(public_doc["paths"], "paths")
+    walk(public_doc["definitions"], "definitions")
+    assert found
+    expected = {"integer": "int32", "number": "float"}
+    assert all(fmt == expected[kind] for _, kind, fmt in found), found
+
+
+def test_nulls_are_left_out_of_a_result(server, client, monkeypatch):
+    _fake_tool(server, monkeypatch, {
+        "status": "completed", "count": 0, "out_of_scope": False, "suggested_question": None, "results": [],
+        "ontology": {"message": None, "feelings_route": {"intent": None, "frameworks": [{"framework_id": "f", "guardrail": None}]}}})
+    body = client.post("/api/tools/search_sujeeth_foundation", json={"query": "x"}).json()
+    assert body == {"status": "completed", "count": 0, "out_of_scope": False, "results": [],
+                    "ontology": {"feelings_route": {"frameworks": [{"framework_id": "f"}]}}}
+
+
+def test_no_response_field_is_nullable(public_doc):
+    import json
+    assert "x-nullable" not in json.dumps(public_doc["definitions"])

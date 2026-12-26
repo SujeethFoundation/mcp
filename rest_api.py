@@ -109,6 +109,16 @@ def result_payload(result: Any) -> tuple[Any, bool]:
     return {"content": [block.model_dump(mode="json", exclude_none=True) for block in result]}, is_error
 
 
+def omit_nulls(value: Any) -> Any:
+    """The value without object fields that are null, at any depth. An absent field and a null one mean the same here, and
+    Power Platform's connector test fails a null where the Swagger declares a string. List items are kept."""
+    if isinstance(value, dict):
+        return {key: omit_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [omit_nulls(item) for item in value]
+    return value
+
+
 # ------------------------------------------------------------
 # Swagger components: tags and response schemas
 # ------------------------------------------------------------
@@ -140,6 +150,25 @@ INPUT_OVERRIDES = {
     },
 }
 
+# What each argument does, for the connector's input fields. The limits are the ones mcp_server.py clamps to.
+INPUT_DESCRIPTIONS = {
+    ("search_sujeeth_foundation", "query"): "The question or topic to search for, in plain language",
+    ("search_sujeeth_foundation", "limit"): "How many results to return, from 1 to 20. The server default applies when it is blank",
+    ("search_sujeeth_foundation", "more_queries"): "Other wordings of the same question to search along with it",
+    ("search_website", "query"): "The question or topic to search for, in plain language",
+    ("search_website", "limit"): "How many website results to request, from 1 to 5",
+    ("search_wiki", "query"): "The question or topic to search for, in plain language",
+    ("search_wiki", "limit"): "How many wiki results to request, from 1 to 10",
+    ("get_documents", "urls"): "Page addresses exactly as a search returned them. Addresses over the limit for one call are listed in not_read",
+    ("get_documents", "max_chars"): "The most characters of text to return for each page, from 500 to 20000",
+}
+
+# x-ms-visibility: "important" is shown first, "advanced" is tucked away. Anything not listed has normal visibility.
+VISIBILITY = {
+    "search_sujeeth_foundation": "important", "get_documents": "important",
+    "search_website": "advanced", "search_wiki": "advanced",
+}
+
 TOOL_DOCS = {
     "search_sujeeth_foundation": ("Search", "SearchResponse"),
     "search_website": ("Search", "SearchResponse"),
@@ -148,7 +177,6 @@ TOOL_DOCS = {
 }
 
 _STR = {"type": "string"}
-_NULLABLE_STR = {"type": ["string", "null"]}
 
 SCHEMAS = {
     "Error": {
@@ -172,16 +200,16 @@ SCHEMAS = {
         "description": "One result. Every result is an excerpt; call get_documents with its url to read more of the page.",
         "required": ["title", "url", "snippet", "source"],
         "properties": {
-            "title": _STR,
+            "title": {**_STR, "description": "Title of the page"},
             "url": {**_STR, "description": "Pass this exactly as returned to get_documents"},
             "snippet": {**_STR, "description": "An excerpt that can stop mid-sentence"},
             "source": {**_STR, "description": "wiki, website, or quick_link"},
-            "domain": {**_NULLABLE_STR, "description": "Host of the page"},
+            "domain": {**_STR, "description": "Host of the page"},
             "slot": {"type": "string", "enum": ["pinned", "feelings", "spotlight", "wiki", "web"],
                      "description": "Which seat of the results contract this result fills (search_sujeeth_foundation)"},
             "rank": {"type": "integer", "description": "Position in the response, from 1"},
-            "best_bet": {"type": "boolean"},
-            "spotlight": {"type": "boolean"},
+            "best_bet": {"type": "boolean", "description": "True for a page curated as the best answer to the topic"},
+            "spotlight": {"type": "boolean", "description": "True for the story of one volunteer"},
             "quick_link": {"type": "boolean", "description": "True for a curated link from the ontology"},
         },
         "additionalProperties": True,
@@ -190,9 +218,10 @@ SCHEMAS = {
         "type": "object",
         "description": "A feelings framework the question maps to",
         "properties": {
-            "framework_id": _STR, "framework_name": _STR,
+            "framework_id": {**_STR, "description": "Id of the framework in the ontology"},
+            "framework_name": {**_STR, "description": "Name of the framework"},
             "intent_match": {"type": "boolean", "description": "True when the framework fits the intent of the question"},
-            "ranking_score": {"type": "number"},
+            # ranking_score is returned but not declared: it can be 1.81 or 2, and the connector test fails one or the other.
             "guardrail": {**_STR, "description": "When to foreground this framework in a reply"},
         },
         "additionalProperties": True,
@@ -202,10 +231,11 @@ SCHEMAS = {
         "description": "How feelings in the question were routed to frameworks",
         "properties": {
             "status": {**_STR, "description": "resolved or unavailable"},
-            "intent": _NULLABLE_STR,
+            "intent": {**_STR, "description": "The intent found in the question"},
             "degraded": {"type": "boolean", "description": "True when the feelings service could not be reached"},
-            "message": _STR,
-            "frameworks": {"type": "array", "items": {"$ref": "#/components/schemas/Framework"}},
+            "message": {**_STR, "description": "Why feelings guidance is unavailable, when it is"},
+            "frameworks": {"type": "array", "items": {"$ref": "#/components/schemas/Framework"},
+                           "description": "Frameworks that fit the question, best first"},
         },
         "additionalProperties": True,
     },
@@ -213,11 +243,11 @@ SCHEMAS = {
         "type": "object",
         "description": "How the question was resolved against the Foundation's ontology",
         "properties": {
-            "status": _NULLABLE_STR,
-            "ontology_version": _NULLABLE_STR,
+            "status": {**_STR, "description": "resolved, no_match or unavailable"},
+            "ontology_version": {**_STR, "description": "Version of the ontology used"},
             "matched_concepts": {"type": "array", "items": _STR, "description": "Ids of the career topics the question matched"},
             "domains": {"type": "array", "items": _STR, "description": "Approved websites searched for this question"},
-            "message": _NULLABLE_STR,
+            "message": {**_STR, "description": "A note about how the question was resolved"},
             "feelings_route": {"$ref": "#/components/schemas/FeelingsRoute"},
         },
         "additionalProperties": True,
@@ -225,23 +255,28 @@ SCHEMAS = {
     "ServiceError": {
         "type": "object",
         "description": "A service that failed while the search ran; the results are what the others returned",
-        "properties": {"service": {**_STR, "description": "ontology, websearch or wikisearch"}, "error": _STR},
+        "properties": {"service": {**_STR, "description": "ontology, websearch or wikisearch"}, 
+                       "error": {**_STR, "description": "What the service reported"}},
         "additionalProperties": True,
     },
     "SearchResponse": {
         "type": "object",
         "description": "Search results. A question that is not about the Foundation returns status out_of_scope, a message, and no results.",
         "properties": {
-            "query": _STR,
-            "queries": {"type": "array", "items": _STR},
+            "query": {**_STR, "description": "The question as searched"},
+            "queries": {"type": "array", "items": _STR, "description": "Every wording that was searched"},
             "status": {"type": "string", "description": "completed, partial (a service failed, results are what remained), out_of_scope, or another reason no search ran"},
-            "out_of_scope": {"type": "boolean"},
+            "out_of_scope": {"type": "boolean", "description": "True when the question is not about careers or the Foundation"},
             "message": {**_STR, "description": "Reply to the visitor as written when status is out_of_scope"},
             "needs_clarification": {"type": "boolean", "description": "Ask the visitor one question before answering"},
+            "suggested_question": {**_STR, "description": "The question to ask when needs_clarification is true"},
+            "service_degraded": {"type": "boolean", "description": "True when a search service failed, so results may be incomplete"},
+            "agent_instructions": {**_STR, "description": "Guidance for an assistant on citing and presenting the results"},
             "ontology": {"$ref": "#/components/schemas/Ontology"},
             "count": {"type": "integer", "description": "Number of results returned"},
-            "results": {"type": "array", "items": {"$ref": "#/components/schemas/SearchResult"}},
-            "service_errors": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceError"}},
+            "results": {"type": "array", "items": {"$ref": "#/components/schemas/SearchResult"}, "description": "The pages found, best first"},
+            "service_errors": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceError"},
+                               "description": "Services that failed during the search; empty when none did"},
             "error": {**_STR, "description": "Present instead of results when the tool could not answer"},
         },
         "additionalProperties": True,
@@ -250,16 +285,16 @@ SCHEMAS = {
         "type": "object",
         "required": ["url", "status"],
         "properties": {
-            "url": _STR,
-            "status": {"type": "string", "enum": ["ok", "error"]},
-            "title": _STR,
-            "source": _STR,
-            "domain": _STR,
+            "url": {**_STR, "description": "The address that was requested"},
+            "status": {"type": "string", "enum": ["ok", "error"], "description": "ok when the page was read, error when it was not"},
+            "title": {**_STR, "description": "Title of the page"},
+            "source": {**_STR, "description": "Where the page came from, such as wiki or website"},
+            "domain": {**_STR, "description": "Host of the page"},
             "text": {**_STR, "description": "Page text, cut to max_chars"},
-            "total_chars": {"type": "integer"},
+            "total_chars": {"type": "integer", "description": "Length of the whole page text in characters"},
             "truncated": {"type": "boolean", "description": "True when text was cut"},
             "excerpt_only": {"type": "boolean", "description": "True for third-party sites, which return a short excerpt only"},
-            "note": _STR,
+            "note": {**_STR, "description": "Extra information about how the page was read"},
             "error": {**_STR, "description": "Why the page could not be read, when status is error"},
         },
         "additionalProperties": True,
@@ -267,10 +302,11 @@ SCHEMAS = {
     "DocumentsResponse": {
         "type": "object",
         "properties": {
-            "count": {"type": "integer"},
-            "documents": {"type": "array", "items": {"$ref": "#/components/schemas/Document"}},
+            "count": {"type": "integer", "description": "Number of pages in documents"},
+            "documents": {"type": "array", "items": {"$ref": "#/components/schemas/Document"}, "description": "One entry per page requested"},
             "not_read": {"type": "array", "items": _STR, "description": "urls beyond the per-call limit"},
-            "note": _STR,
+            "note": {**_STR, "description": "Says when some addresses were not read"},
+            "agent_instructions": {**_STR, "description": "Guidance for an assistant on citing and presenting the pages"},
             "error": {**_STR, "description": "Present instead of documents when no url was given"},
         },
         "additionalProperties": True,
@@ -281,6 +317,11 @@ SCHEMAS = {
 # ------------------------------------------------------------
 # OpenAPI
 # ------------------------------------------------------------
+
+# The connector test in Power Platform compares formats too: an integer without one fails with
+# 'type mismatch, Expected: "integer undefined", Actual: "integer int32"'.
+NUMBER_FORMATS = {"integer": "int32", "number": "float"}
+
 
 def to_swagger_20(node: Any) -> Any:
     """A copy of a JSON Schema fragment rewritten for Swagger 2.0 (OpenAPI 2.0).
@@ -312,6 +353,8 @@ def to_swagger_20(node: Any) -> Any:
                 out["x-nullable"] = True
             if len(rest) == 1:
                 out.update({k: v for k, v in rest[0].items() if k not in out})
+    if out.get("type") in NUMBER_FORMATS:
+        out.setdefault("format", NUMBER_FORMATS[out["type"]])
     if "default" in out and out["default"] is None:
         del out["default"]  # "default": null is not a value of the non-null type; omitted means not sent
     return out
@@ -348,10 +391,15 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
         for name, prop in schema.get("properties", {}).items():
             if "title" in prop:
                 prop["x-ms-summary"] = prop.pop("title")
+            description = INPUT_DESCRIPTIONS.get((tool.name, name))
+            if description:
+                prop["description"] = description
+            if tool.name in TOOL_DOCS and name not in schema.get("required", []):
+                prop["x-ms-visibility"] = "advanced"
             override = INPUT_OVERRIDES.get((tool.name, name))
             if override:
                 schema["properties"][name] = {**override, "x-ms-summary": prop.get("x-ms-summary", name),
-                                              **({"x-nullable": True} if prop.get("x-nullable") else {})}
+                                              **{k: prop[k] for k in ("x-nullable", "x-ms-visibility") if k in prop}}
         tag, response_schema = TOOL_DOCS.get(tool.name, ("Tools", None))
         ok = {"200": response("The tool's result", ref(response_schema) if response_schema else {"type": "object"})}
         paths[f"{prefix}/tools/{tool.name}"] = {
@@ -359,6 +407,7 @@ def swagger_document(tools: list[Any], title: str, version: str, prefix: str = D
                 "operationId": f"call_{tool.name}",
                 "summary": info["title"],
                 "description": info["description"],
+                **({"x-ms-visibility": VISIBILITY[tool.name]} if tool.name in VISIBILITY else {}),
                 "tags": [tag],
                 "parameters": [{"name": "body", "in": "body", "required": bool(schema.get("required")), "schema": schema}],
                 "responses": {**ok, "400": response("Body is not a JSON object", ref("Error")), **errors},
@@ -442,4 +491,4 @@ def register_rest_api(mcp: Any, prefix: str = DEFAULT_PREFIX, version: str = "1.
             _log(f"rest_tool_failed tool={name} error={type(exc).__name__}: {exc}")
             return _problem(500, "tool failed", str(exc))
         payload, is_error = result_payload(result)
-        return JSONResponse(payload, status_code=500 if is_error else 200, headers=NO_STORE)
+        return JSONResponse(omit_nulls(payload), status_code=500 if is_error else 200, headers=NO_STORE)
