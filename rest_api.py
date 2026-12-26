@@ -42,7 +42,7 @@ CONNECTOR_DESCRIPTION = ("Search the Sujeeth Foundation's website and wiki for c
 CONNECTOR_METADATA = [  # Microsoft requires these three; Categories is at most two from its published list, joined by ";"
     {"propertyName": "Website", "propertyValue": "https://www.sujeeth.org"},
     {"propertyName": "Privacy policy", "propertyValue": "https://www.sujeeth.org/legal/Privacy-Policy/"},
-    {"propertyName": "Categories", "propertyValue": "AI;Content and Files"},
+    {"propertyName": "Categories", "propertyValue": "Productivity"},
 ]
 CONTACT = {"name": "The Sujeeth Foundation", "email": "hello@sujeeth.org", "url": "https://www.sujeeth.org"}  # matches the published plugin metadata
 NO_STORE = {"Cache-Control": "no-store"}
