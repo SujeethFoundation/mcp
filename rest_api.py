@@ -309,6 +309,11 @@ SCHEMAS = {
 # OpenAPI
 # ------------------------------------------------------------
 
+# The connector test in Power Platform compares formats too: an integer without one fails with
+# 'type mismatch, Expected: "integer undefined", Actual: "integer int32"'.
+NUMBER_FORMATS = {"integer": "int32", "number": "float"}
+
+
 def to_swagger_20(node: Any) -> Any:
     """A copy of a JSON Schema fragment rewritten for Swagger 2.0 (OpenAPI 2.0).
 
@@ -339,6 +344,8 @@ def to_swagger_20(node: Any) -> Any:
                 out["x-nullable"] = True
             if len(rest) == 1:
                 out.update({k: v for k, v in rest[0].items() if k not in out})
+    if out.get("type") in NUMBER_FORMATS:
+        out.setdefault("format", NUMBER_FORMATS[out["type"]])
     if "default" in out and out["default"] is None:
         del out["default"]  # "default": null is not a value of the non-null type; omitted means not sent
     return out

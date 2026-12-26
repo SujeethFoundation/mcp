@@ -430,3 +430,24 @@ def test_input_descriptions_name_real_arguments(public_doc):
     for tool, name in rest_api.INPUT_DESCRIPTIONS:
         schema = public_doc["paths"][f"/api/tools/{tool}"]["post"]["parameters"][0]["schema"]
         assert name in schema["properties"], (tool, name)
+
+
+def test_every_number_has_a_format(public_doc):
+    """Power Platform's connector test fails an integer that has no format."""
+    found = []
+
+    def walk(node, where):
+        if isinstance(node, list):
+            for i, item in enumerate(node):
+                walk(item, f"{where}[{i}]")
+        elif isinstance(node, dict):
+            if node.get("type") in ("integer", "number"):
+                found.append((where, node["type"], node.get("format")))
+            for key, value in node.items():
+                walk(value, f"{where}.{key}")
+
+    walk(public_doc["paths"], "paths")
+    walk(public_doc["definitions"], "definitions")
+    assert found
+    expected = {"integer": "int32", "number": "float"}
+    assert all(fmt == expected[kind] for _, kind, fmt in found), found
