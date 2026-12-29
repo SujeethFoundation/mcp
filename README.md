@@ -200,6 +200,7 @@ The slim catalog does not carry the search domains. When the catalog has no `dom
 | `MCP_TRUSTED_REFRESH_SECONDS` | `86400` | How often the manifests are read again. A failed read keeps the last good ranges |
 | `MCP_TRUSTED_KEY` | empty (off) | Shared secret. A caller that sends it in the header below counts as trusted. Use it for the Foundry project |
 | `MCP_TRUSTED_KEY_HEADER` | `x-mcp-client-key` | Name of the header that carries that secret |
+| `MCP_API_KEYS` | empty (off) | API keys as comma-separated `name:key` pairs, each key at least 24 characters. A caller may send one in the `x-api-key` header: a valid key counts as trusted, a wrong key gets HTTP 401, and no key is served as before. The Career Compass MCP connector uses it. Keep keys out of the repo; remove a pair to revoke it |
 | `MCP_TRUSTED_USER_AGENTS` | empty (off) | Optional regular expression. A matching User-Agent counts as trusted. It can be faked, so it only picks the bucket |
 | `MCP_REQUEST_TIMEOUT` | `30` | Seconds MCP gives one backend call in all, retries included. Keep it under the agent's own tool timeout |
 | `MCP_RETRY_ATTEMPTS` | `4` | Tries in all (the first included) for a call to the website search app that is refused with HTTP 503 (an instance still loading its index, when `LOCAL_INDEX_FAIL_FAST` is on there), busy or out of time, or cannot be reached. A read timeout is not retried. `1` turns retries off. All tries together stay within `MCP_REQUEST_TIMEOUT` |

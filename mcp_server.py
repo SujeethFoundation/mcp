@@ -38,6 +38,7 @@ from plan_store import PlanStore  # noqa: E402
 
 # The Azure SDK logs every Table Storage call (about ten lines, at Error level in this host), and a plan-table miss is a normal 404.
 logging.getLogger("azure").setLevel(logging.WARNING)
+from api_key import ApiKeyMiddleware, parse_api_keys
 from rate_limit import RateLimitMiddleware, TrustedRanges  # noqa: E402
 from rest_api import register_rest_api  # noqa: E402
 
@@ -184,6 +185,7 @@ TRUSTED_RANGE_URLS = [] if setting("MCP_TRUSTED_RANGE_URLS", "https://openai.com
 TRUSTED_REFRESH_SECONDS = int(setting("MCP_TRUSTED_REFRESH_SECONDS", "86400"))
 TRUSTED_KEY = setting("MCP_TRUSTED_KEY")                      # shared secret the Foundry project sends; empty = off
 TRUSTED_KEY_HEADER = setting("MCP_TRUSTED_KEY_HEADER", "x-mcp-client-key")
+API_KEYS = parse_api_keys(setting("MCP_API_KEYS"))              # name:key pairs a caller may send in x-api-key; empty = off
 TRUSTED_USER_AGENTS = setting("MCP_TRUSTED_USER_AGENTS")      # optional regex; a User-Agent can be faked
 
 # Search tools return excerpts. The chat agent reads full pages separately with get_documents only
@@ -3228,7 +3230,7 @@ if __name__ == "__main__":
     print(f"Ontology: {ONTOLOGY_URL}")
     print(f"Admin tools: {'on' if ADMIN_TOOLS else 'off'} | stateless: {STATELESS} | "
           f"rate limits per minute: per-IP {RATE_LIMIT_PER_IP}, trusted per-IP {RATE_LIMIT_TRUSTED_PER_IP}, "
-          f"global {RATE_LIMIT_GLOBAL} | trusted key: {'on' if TRUSTED_KEY else 'off'} | tool threads: {TOOL_THREADS}")
+          f"global {RATE_LIMIT_GLOBAL} | trusted key: {'on' if TRUSTED_KEY else 'off'} | API keys: {len(API_KEYS)} | tool threads: {TOOL_THREADS}")
     print(f"MCP endpoint: http://{MCP_HOST}:{MCP_PORT}/mcp")
     if REST_API:
         print(f"REST endpoint: http://{MCP_HOST}:{MCP_PORT}{REST_PREFIX}/tools (OpenAPI at {REST_PREFIX}/openapi.json)")
@@ -3238,7 +3240,8 @@ if __name__ == "__main__":
               f"then every {WARMUP_INTERVAL_SECONDS}s" if WARMUP_INTERVAL_SECONDS else
               f"Warm-up: {len(WARMUP_QUERIES)} questions at start only")
 
-    app = mcp.streamable_http_app()
+    # Inside the rate limiter, so guesses at a key are limited too.
+    app = ApiKeyMiddleware(mcp.streamable_http_app(), API_KEYS)
     if RATE_LIMIT_PER_IP or RATE_LIMIT_GLOBAL or RATE_LIMIT_TRUSTED_PER_IP:
         trusted = TrustedRanges(TRUSTED_RANGES, TRUSTED_RANGE_URLS, TRUSTED_REFRESH_SECONDS)
         trusted.start()  # reads the provider manifests in the background
@@ -3247,5 +3250,6 @@ if __name__ == "__main__":
             trusted=trusted, trusted_per_ip=RATE_LIMIT_TRUSTED_PER_IP,
             trusted_key=TRUSTED_KEY, key_header=TRUSTED_KEY_HEADER,
             trusted_agents=TRUSTED_USER_AGENTS or None,
+            api_keys=API_KEYS,
         )
     uvicorn.run(app, host=MCP_HOST, port=MCP_PORT, log_level="info")
