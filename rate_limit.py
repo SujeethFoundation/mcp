@@ -16,7 +16,8 @@ A caller is trusted when ANY of these is true:
   3. It sends the shared key in the header MCP_TRUSTED_KEY_HEADER, and the key equals MCP_TRUSTED_KEY. Use this for
      the Foundry project: Foundry does not publish a stable address for its tool calls, but a Foundry project
      connection can send a custom header, so the agent identifies itself with the key instead of an address.
-  4. Its User-Agent matches MCP_TRUSTED_USER_AGENTS (a regular expression; off by default). A User-Agent can be
+  4. It sends a valid API key (MCP_API_KEYS, see api_key.py).
+  5. Its User-Agent matches MCP_TRUSTED_USER_AGENTS (a regular expression; off by default). A User-Agent can be
      faked, so this only decides which bucket a caller counts in. It never grants access to anything.
 
 Trust only changes which per-address limit applies. It does not authenticate anyone, and the global limit
@@ -33,6 +34,8 @@ import sys
 import threading
 import time
 from collections import deque
+
+from api_key import is_valid, sent_key
 
 
 def _log(message):
@@ -134,8 +137,11 @@ class RateLimitMiddleware:
     """Per-address and global request limits that answer HTTP 429. See the module notes for who is trusted."""
 
     def __init__(self, app, per_ip, global_limit, window=60.0, trusted=None, trusted_per_ip=0,
-                 trusted_key="", key_header="x-mcp-client-key", trusted_agents=None):
+                 trusted_key="", key_header="x-mcp-client-key", trusted_agents=None,
+                 api_keys=None, api_key_header="x-api-key"):
         self.app = app
+        self.api_keys = dict(api_keys or {})
+        self.api_key_header = api_key_header.lower().encode("latin-1")
         self.per_ip = per_ip
         self.global_limit = global_limit
         self.window = window
@@ -166,6 +172,8 @@ class RateLimitMiddleware:
             sent = headers.get(self.key_header)
             if sent is not None and hmac.compare_digest(sent, self.trusted_key.encode("utf-8")):
                 return True
+        if self.api_keys and is_valid(sent_key(scope, self.api_key_header), self.api_keys):
+            return True
         if self.trusted is not None and self.trusted.contains(ip):
             return True
         if self.trusted_agents is not None:
