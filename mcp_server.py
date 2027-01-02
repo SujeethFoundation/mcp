@@ -39,6 +39,7 @@ from plan_store import PlanStore  # noqa: E402
 # The Azure SDK logs every Table Storage call (about ten lines, at Error level in this host), and a plan-table miss is a normal 404.
 logging.getLogger("azure").setLevel(logging.WARNING)
 from api_key import ApiKeyMiddleware, parse_api_keys
+from mcp_get import McpGetMiddleware
 from rate_limit import RateLimitMiddleware, TrustedRanges  # noqa: E402
 from rest_api import register_rest_api  # noqa: E402
 
@@ -2307,6 +2308,7 @@ mcp = FastMCP(
     host=MCP_HOST,
     port=MCP_PORT,
     stateless_http=STATELESS,
+    json_response=True,  # a JSON reply, not a text stream: every tool answers once, and Power Platform's test needs JSON
 )
 
 
@@ -3241,7 +3243,7 @@ if __name__ == "__main__":
               f"Warm-up: {len(WARMUP_QUERIES)} questions at start only")
 
     # Inside the rate limiter, so guesses at a key are limited too.
-    app = ApiKeyMiddleware(mcp.streamable_http_app(), API_KEYS)
+    app = ApiKeyMiddleware(McpGetMiddleware(mcp.streamable_http_app(), enabled=STATELESS), API_KEYS)
     if RATE_LIMIT_PER_IP or RATE_LIMIT_GLOBAL or RATE_LIMIT_TRUSTED_PER_IP:
         trusted = TrustedRanges(TRUSTED_RANGES, TRUSTED_RANGE_URLS, TRUSTED_REFRESH_SECONDS)
         trusted.start()  # reads the provider manifests in the background
