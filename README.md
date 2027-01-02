@@ -190,7 +190,7 @@ The slim catalog does not carry the search domains. When the catalog has no `dom
 | `MCP_HOST` | `127.0.0.1` locally; `0.0.0.0` when running on Azure | Interface to listen on. It must not be `127.0.0.1` behind a custom domain, because requests for another host name are then rejected with HTTP 421 |
 | `MCP_PORT` | `FUNCTIONS_CUSTOMHANDLER_PORT`, `PORT`, or `WEBSITES_PORT` if set, else `8000` | Port. On Azure Functions it must equal `port` in `host.json` (8000), so set it explicitly |
 | `MCP_ADMIN_TOOLS` | `false` | Show the admin tools |
-| `MCP_STATELESS` | `true` | No in-memory sessions, so any instance can answer any request. A GET on `/mcp` then returns an empty event stream that closes at once, because the server never sends messages of its own |
+| `MCP_STATELESS` | `true` | No in-memory sessions, so any instance can answer any request. A GET on `/mcp` is then answered at once (405 for an MCP client, a short JSON note otherwise), because the server never sends messages of its own. POST replies are JSON, not an event stream |
 | `MCP_RATE_LIMIT_PER_IP` | `120` | Requests per minute per client address for ordinary callers (0 turns it off) |
 | `MCP_RATE_LIMIT_TRUSTED_PER_IP` | `1200` | Requests per minute per address for trusted callers: AI providers and our Foundry project (0 turns it off) |
 | `MCP_TOOL_THREADS` | `32` | Worker threads that run tool calls. Each search waits on the search apps, so tools run off the event loop; this is how many can be in progress at once in one instance |

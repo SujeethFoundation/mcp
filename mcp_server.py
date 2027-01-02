@@ -2308,6 +2308,7 @@ mcp = FastMCP(
     host=MCP_HOST,
     port=MCP_PORT,
     stateless_http=STATELESS,
+    json_response=True,  # a JSON reply, not a text stream: every tool answers once, and Power Platform's test needs JSON
 )
 
 

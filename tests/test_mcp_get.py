@@ -1,8 +1,9 @@
-"""GET /mcp returns at once. Before, it held an empty stream open and Power Platform's GetInvokeMCP test hung."""
-import pytest
+"""GET /mcp is answered at once. Before, it held an empty stream open and Power Platform's GetInvokeMCP test hung."""
 from starlette.testclient import TestClient
 
-from mcp_get import RETRY_MS, McpGetMiddleware
+from mcp_get import McpGetMiddleware
+
+STREAM = {"accept": "application/json, text/event-stream"}
 
 
 async def inner(scope, receive, send):
@@ -10,19 +11,26 @@ async def inner(scope, receive, send):
     await send({"type": "http.response.body", "body": b"inner"})
 
 
-@pytest.mark.parametrize("accept", ["text/event-stream", "application/json, text/event-stream"])
-def test_get_is_an_event_stream_that_ends(accept):
-    reply = TestClient(McpGetMiddleware(inner)).get("/mcp", headers={"accept": accept})
-    assert reply.status_code == 200
-    assert reply.headers["content-type"].startswith("text/event-stream")
-    assert f"retry: {RETRY_MS}" in reply.text and "data:" not in reply.text
+def test_a_get_without_a_protocol_version_gets_a_json_object():
+    reply = TestClient(McpGetMiddleware(inner)).get("/mcp", headers=STREAM)
+    assert reply.status_code == 200 and reply.headers["content-type"] == "application/json"
+    assert reply.json()["result"]["status"] == "ok"
+
+
+def test_an_mcp_client_is_told_there_is_no_stream():
+    reply = TestClient(McpGetMiddleware(inner)).get("/mcp", headers={**STREAM, "mcp-protocol-version": "2025-06-18"})
+    assert reply.status_code == 405 and reply.headers["allow"] == "POST"
 
 
 def test_everything_else_passes_through():
     client = TestClient(McpGetMiddleware(inner))
-    stream = {"accept": "text/event-stream"}
-    assert client.post("/mcp", headers=stream).status_code == 299
-    assert client.delete("/mcp", headers=stream).status_code == 299
-    assert client.get("/healthz", headers=stream).status_code == 299
-    assert client.get("/mcp", headers={"accept": "application/json"}).status_code == 299
-    assert TestClient(McpGetMiddleware(inner, enabled=False)).get("/mcp", headers=stream).status_code == 299
+    assert client.post("/mcp", headers=STREAM).status_code == 299
+    assert client.delete("/mcp", headers=STREAM).status_code == 299
+    assert client.get("/healthz").status_code == 299
+    assert TestClient(McpGetMiddleware(inner, enabled=False)).get("/mcp", headers=STREAM).status_code == 299
+
+
+def test_post_replies_in_json():
+    """Power Platform checks the reply against a JSON object, so a text stream fails its InvokeMCP test."""
+    import mcp_server
+    assert mcp_server.mcp.settings.json_response is True
